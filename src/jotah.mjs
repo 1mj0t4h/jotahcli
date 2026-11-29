@@ -3,8 +3,8 @@
 // jotah <comando> corre uno y sale
 // comandos: afk (bloquea la pantalla hasta la contraseña, windows) y pass (pide la contraseña de afk y guarda su hash en esta máquina)
 // en el prompt también: clear y exit (o /bye); ctrl+c borra la línea pero no cierra jotah, y las flechas recorren el historial (~/.jotah_history)
-// node src/jotah.mjs --install crea el comando jotah sin permisos de admin (en windows jotah.cmd, jotah.ps1 y jotah para git bash en %APPDATA%\npm, que está en el path; en macos o linux un jotah en una carpeta del path) y --uninstall lo quita
-import { spawn } from "node:child_process";
+// node src/jotah.mjs --install crea el comando jotah sin permisos de admin (en windows jotah.cmd, jotah.ps1 y jotah para git bash en %APPDATA%\npm, que está en el path; en macos o linux un jotah en una carpeta del path), pisando los del jotah viejo, y --uninstall lo quita
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -207,6 +207,37 @@ function install() {
       : `\n${directory} no está en el path: agrega export PATH="${directory}:$PATH" a ~/.zshrc y abre otra terminal`);
   } else {
     console.log("\nlisto: escribe jotah en cualquier terminal");
+  }
+  if (WINDOWS) repointWindowsApp();
+}
+
+// el jotah viejo dejaba un acceso en el menú inicio (el que se ancla a la barra de tareas) y un perfil de windows terminal apuntando a su carpeta
+// si existen, se cambian para que abran este jotah; el ícono queda como estaba
+function repointWindowsApp() {
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const roaming = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+  const shortcut = path.join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "jotah.lnk");
+  const fragment = path.join(local, "Microsoft", "Windows Terminal", "Fragments", "jotah", "jotah.json");
+  const command = `"${process.execPath}" "${scriptFile}"`;
+  const home = path.dirname(sourceDirectory);
+  if (fs.existsSync(shortcut)) {
+    const ps = (text) => `'${text.replace(/'/g, "''")}'`;
+    const script = `$ErrorActionPreference = 'Stop'; $link = (New-Object -ComObject WScript.Shell).CreateShortcut(${ps(shortcut)}); $link.Arguments = ${ps(command)}; $link.WorkingDirectory = ${ps(home)}; $link.Save()`;
+    const result = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true });
+    console.log(result.status === 0 ? `actualizado ${shortcut}` : `no pude actualizar ${shortcut}: ${(result.stderr || result.stdout || "").trim()}`);
+  }
+  if (fs.existsSync(fragment)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(fragment, "utf8"));
+      for (const profile of data.profiles || []) {
+        profile.commandline = command;
+        profile.startingDirectory = home;
+      }
+      fs.writeFileSync(fragment, JSON.stringify(data, null, 2));
+      console.log(`actualizado ${fragment}`);
+    } catch (error) {
+      console.log(`no pude actualizar ${fragment}: ${error.message}`);
+    }
   }
 }
 

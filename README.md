@@ -10,7 +10,7 @@ cd jotahcli
 node src/jotah.mjs --install
 ```
 
-`--install` crea el comando `jotah` sin permisos de admin (en windows `jotah.cmd`, `jotah.ps1` y `jotah` en `%APPDATA%\npm`) y `--uninstall` lo quita
+`--install` crea el comando `jotah` sin permisos de admin (en windows `jotah.cmd`, `jotah.ps1` y `jotah` en `%APPDATA%\npm`) y `--uninstall` lo quita. Si antes estaba instalado el jotah viejo, `--install` pisa sus lanzadores y cambia su acceso del menú inicio y su perfil de windows terminal para que abran este (no vuelvas a correr `--install` desde el repo viejo, porque los vuelve a apuntar allá)
 
 ## usar
 
