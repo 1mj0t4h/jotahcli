@@ -1,6 +1,7 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows) y pass (pide la contraseña de afk y guarda su hash en esta máquina)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), pass (pide la contraseña de afk y guarda su hash en esta máquina) y version (la de jotah y la de rust con la que se compiló)
+// los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
 mod crypto;
@@ -25,19 +26,24 @@ fn green(text: &str) -> String {
     if io::stdout().is_terminal() { format!("\x1b[32m{text}\x1b[0m") } else { text.to_string() }
 }
 
-fn dim(text: &str) -> String {
-    if io::stdout().is_terminal() { format!("\x1b[2m{text}\x1b[0m") } else { text.to_string() }
+// un error: una X y el porqué, en rojo; devuelve el código de salida 1
+pub fn fail(reason: &str) -> i32 {
+    let text = format!("X {reason}");
+    if io::stderr().is_terminal() {
+        eprintln!("\x1b[31m{text}\x1b[0m");
+    } else {
+        eprintln!("{text}");
+    }
+    1
 }
 
 // afk.ps1 va dentro del exe; se escribe junto a pass.json (solo si cambió) y lo corre powershell
 fn afk(args: &[String]) -> io::Result<i32> {
     if !cfg!(windows) {
-        eprintln!("afk solo funciona en windows");
-        return Ok(1);
+        return Ok(fail("afk solo funciona en windows"));
     }
     if pass::read_record().is_none() {
-        eprintln!("todavía no hay contraseña: corre jotah pass primero");
-        return Ok(1);
+        return Ok(fail("todavía no hay contraseña: corre jotah pass primero"));
     }
     let script = pass::data_dir().join("afk.ps1");
     // con bom, para que windows powershell lo lea como utf-8
@@ -53,7 +59,18 @@ fn afk(args: &[String]) -> io::Result<i32> {
         .arg(pass::pass_file())
         .args(args)
         .status()?;
-    Ok(status.code().unwrap_or(1))
+    match status.code() {
+        Some(0) => Ok(0),
+        Some(code) => Ok(fail(&format!("afk terminó con código {code}"))),
+        None => Ok(fail("afk se cortó")),
+    }
+}
+
+// jotah version: la versión de jotah y la de rust con la que se compiló (build.rs la guarda en JOTAH_RUSTC)
+fn version() -> i32 {
+    println!("jotah {}", env!("CARGO_PKG_VERSION"));
+    println!("{}", env!("JOTAH_RUSTC"));
+    0
 }
 
 fn execute(mut tokens: Vec<String>) -> i32 {
@@ -69,15 +86,10 @@ fn execute(mut tokens: Vec<String>) -> i32 {
             io::stdout().flush().ok();
             Ok(0)
         }
-        _ => {
-            eprintln!("{name} no es un comando de jotah");
-            Ok(1)
-        }
+        "version" | "--version" | "-v" => Ok(version()),
+        _ => Ok(fail(&format!("{name} no es un comando de jotah"))),
     };
-    result.unwrap_or_else(|error| {
-        eprintln!("{error}");
-        1
-    })
+    result.unwrap_or_else(|error| fail(&error.to_string()))
 }
 
 fn tokenize(line: &str) -> Vec<String> {
@@ -104,10 +116,7 @@ fn repl() {
         if EXIT.contains(&trimmed.to_lowercase().as_str()) {
             break;
         }
-        let code = execute(tokenize(trimmed));
-        if code != 0 {
-            println!("{}", dim(&format!("(salió con código {code})")));
-        }
+        execute(tokenize(trimmed));
     }
 }
 
@@ -115,18 +124,8 @@ fn main() -> ExitCode {
     sys::setup_console();
     let args: Vec<String> = env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
-        Some("--install") => install::install().unwrap_or_else(|error| {
-            eprintln!("{error}");
-            1
-        }),
-        Some("--uninstall") => install::uninstall().unwrap_or_else(|error| {
-            eprintln!("{error}");
-            1
-        }),
-        Some("--version") => {
-            println!("jotah {}", env!("CARGO_PKG_VERSION"));
-            0
-        }
+        Some("--install") => install::install().unwrap_or_else(|error| fail(&error.to_string())),
+        Some("--uninstall") => install::uninstall().unwrap_or_else(|error| fail(&error.to_string())),
         Some(_) => execute(args),
         None => {
             repl();

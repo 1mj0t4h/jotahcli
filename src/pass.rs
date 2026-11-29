@@ -103,19 +103,16 @@ pub fn set_pass() -> io::Result<i32> {
     if let Some(current) = read_record() {
         let Some(old) = ask("contraseña actual: ")? else { return Ok(cancelled()) };
         if !matches(&old, &current) {
-            eprintln!("no es la contraseña actual (si la olvidaste, borra {} y corre pass de nuevo)", pass_file().display());
-            return Ok(1);
+            return Ok(crate::fail(&format!("no es la contraseña actual (si la olvidaste, borra {} y corre pass de nuevo)", pass_file().display())));
         }
     }
     let Some(first) = ask("nueva contraseña: ")? else { return Ok(cancelled()) };
     if first.is_empty() {
-        eprintln!("la contraseña no puede estar vacía");
-        return Ok(1);
+        return Ok(crate::fail("la contraseña no puede estar vacía"));
     }
     let Some(second) = ask("repítela: ")? else { return Ok(cancelled()) };
     if first != second {
-        eprintln!("no coinciden; no se cambió nada");
-        return Ok(1);
+        return Ok(crate::fail("no coinciden; no se cambió nada"));
     }
     let file = save(&first)?;
     println!("listo: contraseña guardada (solo su hash) en {}", file.display());
