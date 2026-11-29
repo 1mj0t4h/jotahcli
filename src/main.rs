@@ -1,6 +1,6 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
-// jotah <comando> corre uno y sale
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), pass (pide la contraseña de afk y guarda su hash en esta máquina) y version (la de jotah y la de rust con la que se compiló)
+// jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), pass (pide la contraseña de afk y guarda su hash en esta máquina) y version (la versión de jotah)
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
@@ -16,6 +16,15 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 const AFK_SCRIPT: &str = include_str!("afk.ps1");
+// "jotah cli" en letras grandes y huecas, el mismo estilo del 1mj0t4h
+const BANNER: [&str; 6] = [
+    "   _           _              _                 _   _",
+    "  (_)  _____  | |_    _____  | |___      ____  | | (_)",
+    "  | | /  _  \\ |  _|  /  _  | |  _  \\    /  __| | | | |",
+    "  | | | |_| | | |_   | |_| | | | | |    | |__  | | | |",
+    " _/ | \\_____/  \\__|  \\___,_| |_| |_|    \\____| |_| |_|",
+    "|__/",
+];
 const EXIT: [&str; 6] = ["exit", "quit", "salir", "q", "/bye", "/exit"];
 
 pub fn home() -> PathBuf {
@@ -66,10 +75,9 @@ fn afk(args: &[String]) -> io::Result<i32> {
     }
 }
 
-// jotah version: la versión de jotah y la de rust con la que se compiló (build.rs la guarda en JOTAH_RUSTC)
+// jotah version: solo la versión de jotah
 fn version() -> i32 {
     println!("jotah {}", env!("CARGO_PKG_VERSION"));
-    println!("{}", env!("JOTAH_RUSTC"));
     0
 }
 
@@ -99,7 +107,7 @@ fn tokenize(line: &str) -> Vec<String> {
 fn repl() {
     let interactive = io::stdin().is_terminal();
     if interactive {
-        println!("{}\n", green("Jotah CLI"));
+        println!("{}\n", green(&BANNER.join("\n")));
     }
     let stdin = io::stdin();
     loop {

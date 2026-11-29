@@ -23,11 +23,11 @@ cargo build --release
 
 ## usar
 
-`jotah` abre el prompt: dice `Jotah CLI` y abajo `>`; cada línea es un comando de jotah, con o sin `jotah` delante (`afk` o `jotah afk`), y `jotah <comando>` corre uno y sale
+`jotah` abre el prompt: dice `jotah cli` en letras grandes y abajo `>`; cada línea es un comando de jotah, con o sin `jotah` delante (`afk` o `jotah afk`), y `jotah <comando>` corre uno y sale desde cualquier terminal, como `npm` o `ng` (`jotah version`, `jotah pass`)
 
 - `jotah pass` pide la contraseña de afk dos veces sin mostrarla (y la actual, si ya había una) y guarda solo su hash (pbkdf2-sha256 con sal) en `%LOCALAPPDATA%\jotahcli\pass.json`; la contraseña nunca está en el repositorio, y para olvidarla basta con borrar ese archivo
 - `jotah afk` (solo windows) a los 3 segundos tapa todas las pantallas con una capa casi transparente y un popup que pide la contraseña; sin `jotah pass` antes no arranca. `src/afk.ps1` va dentro del exe y se escribe junto a `pass.json` al correrlo. No es seguridad de verdad: Ctrl+Alt+Supr siempre puede cerrarla
-- `version` muestra la versión de jotah y la de rust con la que se compiló (`build.rs` la toma de `rustc --version`)
+- `version` muestra la versión de jotah
 - los errores salen en rojo con una `X` y el porqué
 - `clear` limpia la pantalla y `exit` (o `/bye`) sale; ctrl+c no cierra jotah
 
@@ -39,4 +39,3 @@ cargo build --release
 - `src/sys.rs`: consola de windows (ctrl+c, colores, leer sin mostrar) y bytes aleatorios
 - `src/install.rs`: `--install` y `--uninstall`
 - `src/afk.ps1`: la pantalla de afk
-- `build.rs`: guarda la versión de rust para `version`
