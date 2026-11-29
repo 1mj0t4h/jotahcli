@@ -1,0 +1,16 @@
+{
+  "name": "jotahcli",
+  "private": true,
+  "description": "jotah, mi cli",
+  "type": "module",
+  "bin": {
+    "jotah": "src/jotah.mjs"
+  },
+  "scripts": {
+    "afk": "node src/jotah.mjs afk",
+    "pass": "node src/jotah.mjs pass"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
