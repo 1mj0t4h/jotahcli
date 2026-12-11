@@ -1,9 +1,10 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), pass (pide la contraseña de afk y guarda su hash en esta máquina) y version (la versión de jotah)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome la carpeta jotahbook de esta máquina, servida en localhost), pass (pide la contraseña de afk y guarda su hash en esta máquina) y version (la versión de jotah)
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
+mod book;
 mod crypto;
 mod install;
 mod pass;
@@ -14,6 +15,7 @@ use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 
 const AFK_SCRIPT: &str = include_str!("afk.ps1");
 // "jotah cli" en letras grandes y huecas, el mismo estilo del 1mj0t4h
@@ -25,6 +27,8 @@ const BANNER: [&str; 6] = [
     " _/ | \\_____/  \\__|  \\___,_| |_| |_|    \\____| |_| |_|",
     "|__/",
 ];
+// se marca al abrir el prompt: ahí jotah book deja el servidor corriendo y vuelve al >
+pub static IN_PROMPT: OnceLock<()> = OnceLock::new();
 const EXIT: [&str; 6] = ["exit", "quit", "salir", "q", "/bye", "/exit"];
 
 pub fn home() -> PathBuf {
@@ -88,6 +92,7 @@ fn execute(mut tokens: Vec<String>) -> i32 {
     let Some(name) = tokens.first() else { return 0 };
     let result = match name.to_lowercase().as_str() {
         "afk" => afk(&tokens[1..]),
+        "book" => book::book(),
         "pass" => pass::set_pass(),
         "clear" | "cls" => {
             print!("\x1b[2J\x1b[3J\x1b[H");
@@ -105,6 +110,7 @@ fn tokenize(line: &str) -> Vec<String> {
 }
 
 fn repl() {
+    IN_PROMPT.set(()).ok();
     let interactive = io::stdin().is_terminal();
     if interactive {
         println!("{}\n", green(&BANNER.join("\n")));
