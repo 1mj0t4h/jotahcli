@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
 
+#[cfg(windows)]
 const AFK_SCRIPT: &str = include_str!("afk.ps1");
 // "jotah cli" en letras grandes y huecas, el mismo estilo del 1mj0t4h
 const BANNER: [&str; 6] = [
@@ -54,9 +55,12 @@ pub fn fail(reason: &str) -> i32 {
 
 // afk.ps1 va dentro del exe; se escribe junto a pass.json (solo si cambió) y lo corre powershell
 fn afk(args: &[String]) -> io::Result<i32> {
-    if !cfg!(windows) {
-        return Ok(fail("afk solo funciona en windows"));
-    }
+    #[cfg(target_os = "macos")]
+    { return mac_afk(args); }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    { return Ok(fail("afk solo funciona en windows y macos")); }
+    #[cfg(windows)]
+    {
     if pass::read_record().is_none() {
         return Ok(fail("todavía no hay contraseña: corre jotah pass primero"));
     }
@@ -79,6 +83,31 @@ fn afk(args: &[String]) -> io::Result<i32> {
         Some(code) => Ok(fail(&format!("afk terminó con código {code}"))),
         None => Ok(fail("afk se cortó")),
     }
+    }
+}
+
+// el ejecutable gráfico va dentro de jotah para que macos no necesite swift instalado
+#[cfg(target_os = "macos")]
+fn mac_afk(args: &[String]) -> io::Result<i32> {
+    use std::os::unix::fs::PermissionsExt;
+    if !args.is_empty() { return Ok(fail("afk en macos no acepta parámetros")); }
+    if pass::read_record().is_none() {
+        return Ok(fail("todavía no hay contraseña: corre jotah pass primero"));
+    }
+    let directory = std::env::temp_dir().join(format!("jotah-afk-{}", std::process::id()));
+    fs::create_dir(&directory)?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    let helper = directory.join("afk");
+    let result = (|| -> io::Result<i32> {
+        fs::write(&helper, include_bytes!(concat!(env!("OUT_DIR"), "/jotah-afk")))?;
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+        println!("afk empieza en 3 s: deja a la vista lo que quieres ver de fondo");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let status = Command::new(&helper).arg("--run").arg(pass::pass_file()).status()?;
+        Ok(if status.success() { 0 } else { fail("afk no pudo iniciarse") })
+    })();
+    fs::remove_dir_all(&directory).ok();
+    result
 }
 
 // jotah version: solo la versión de jotah
