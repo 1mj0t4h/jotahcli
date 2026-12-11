@@ -1,15 +1,20 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome el viewer de la carpeta jotahbook de esta máquina, en localhost:8080), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
+// comandos: afk (bloquea la pantalla hasta la contraseña), book (abre en chrome el viewer de la carpeta jotahbook de esta máquina, en localhost:8080), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
+// code (jotah en modo claude code: cuentas, consumo y carpetas), codex, claude y gemini (abren esa herramienta en la carpeta actual), login y logout <herramienta>
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
+mod ai;
 mod book;
+mod code;
 mod crypto;
 mod install;
+mod json;
 mod local;
 mod pass;
 mod sys;
+mod term;
 mod update;
 
 use std::env;
@@ -32,7 +37,7 @@ const BANNER: [&str; 6] = [
 ];
 // se marca al abrir el prompt: ahí jotah update avisa que hay que volver a abrir jotah
 pub static IN_PROMPT: OnceLock<()> = OnceLock::new();
-const EXIT: [&str; 6] = ["exit", "quit", "salir", "q", "/bye", "/exit"];
+pub const EXIT: [&str; 6] = ["exit", "quit", "salir", "q", "/bye", "/exit"];
 
 pub fn home() -> PathBuf {
     env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
@@ -119,7 +124,7 @@ fn version() -> i32 {
     0
 }
 
-fn execute(mut tokens: Vec<String>) -> i32 {
+pub fn execute(mut tokens: Vec<String>) -> i32 {
     if tokens.first().is_some_and(|t| t.eq_ignore_ascii_case("jotah")) {
         tokens.remove(0);
     }
@@ -129,6 +134,14 @@ fn execute(mut tokens: Vec<String>) -> i32 {
         "book" => book::book(),
         "pass" => pass::set_pass(),
         "update" => update::update(),
+        "code" => code::code(&tokens[1..]),
+        "login" => ai::login(&tokens[1..]),
+        "logout" => ai::logout(&tokens[1..]),
+        "codex" | "claude" | "gemini" => match (ai::Tool::from(name), env::current_dir()) {
+            (Some(tool), Ok(dir)) => ai::launch(tool, &tokens[1..], &dir),
+            (_, Err(error)) => Err(error),
+            (None, _) => Ok(0),
+        },
         "clear" | "cls" => {
             print!("\x1b[2J\x1b[3J\x1b[H");
             io::stdout().flush().ok();
@@ -140,8 +153,36 @@ fn execute(mut tokens: Vec<String>) -> i32 {
     result.unwrap_or_else(|error| fail(&error.to_string()))
 }
 
-fn tokenize(line: &str) -> Vec<String> {
-    line.split_whitespace().map(String::from).collect()
+// separa por espacios; lo que va entre comillas (dobles o simples) queda junto: codex exec "arregla el test"
+pub fn tokenize(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => current.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    tokens.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            None => {
+                current.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        tokens.push(current);
+    }
+    tokens
 }
 
 fn repl() {
