@@ -153,17 +153,19 @@ pub fn execute(mut tokens: Vec<String>) -> i32 {
     result.unwrap_or_else(|error| fail(&error.to_string()))
 }
 
-// separa por espacios; lo que va entre comillas (dobles o simples) queda junto: codex exec "arregla el test"
+// separa por espacios; lo que va entre comillas queda junto: codex exec "arregla el test"
+// una comilla solo agrupa si se cierra más adelante, y la simple solo al principio de una palabra: así don't o it's quedan como están
 pub fn tokenize(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut started = false;
     let mut quote: Option<char> = None;
-    for c in line.chars() {
+    for (index, &c) in chars.iter().enumerate() {
         match quote {
             Some(open) if c == open => quote = None,
             Some(_) => current.push(c),
-            None if c == '"' || c == '\'' => {
+            None if (c == '"' || (c == '\'' && !started)) && chars[index + 1..].contains(&c) => {
                 quote = Some(c);
                 started = true;
             }
@@ -222,5 +224,23 @@ fn main() -> ExitCode {
             0
         }
     };
-    ExitCode::from(code.clamp(0, 255) as u8)
+    // un código que no entra en 0..255 (en windows, un programa que se cayó da uno negativo) sale como error, no como éxito
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tokenize;
+
+    #[test]
+    fn splits_like_a_shell() {
+        assert_eq!(tokenize("codex exec \"arregla el test\""), vec!["codex", "exec", "arregla el test"]);
+        assert_eq!(tokenize("claude -p 'hola mundo'"), vec!["claude", "-p", "hola mundo"]);
+        assert_eq!(tokenize("--prompt=\"a b\""), vec!["--prompt=a b"]);
+        assert_eq!(tokenize("codex exec don't stop"), vec!["codex", "exec", "don't", "stop"]);
+        assert_eq!(tokenize("it's Bob's"), vec!["it's", "Bob's"]);
+        assert_eq!(tokenize("\"sin cerrar"), vec!["\"sin", "cerrar"]);
+        assert_eq!(tokenize("\"don't\""), vec!["don't"]);
+        assert_eq!(tokenize("  "), Vec::<String>::new());
+    }
 }

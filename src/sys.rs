@@ -73,6 +73,7 @@ mod imp {
 mod imp {
     use std::fs::File;
     use std::io::{self, BufRead, Read, Write};
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
     extern "C" {
@@ -99,8 +100,17 @@ mod imp {
         }
     }
 
+    // un programa del sistema por su ruta fija (/bin/stty, /usr/bin/security): así no lo reemplaza otro con el mismo nombre en el path
+    pub fn system(name: &str) -> PathBuf {
+        ["/bin", "/usr/bin", "/sbin", "/usr/sbin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from(name))
+    }
+
     fn stty(argument: &str) -> bool {
-        Command::new("stty").arg(argument).stdin(Stdio::inherit()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+        Command::new(system("stty")).arg(argument).stdin(Stdio::inherit()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
     }
 
     pub fn read_hidden() -> io::Result<Option<String>> {
@@ -117,3 +127,5 @@ mod imp {
 }
 
 pub use imp::{ctrl_c_for, random, read_hidden, setup_console};
+#[cfg(not(windows))]
+pub use imp::system;

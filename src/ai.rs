@@ -1,8 +1,9 @@
 // las tres herramientas de ia de jotah code: codex (openai), claude (anthropic) y gemini (google, que para cuentas personales es antigravity, agy)
 // jotah codex|claude|gemini las abre en la carpeta actual; jotah login y jotah logout usan el login de cada una
-// seguridad (jotahcli es público): jotah no guarda, no lee, no muestra y no manda tokens ni claves. cada herramienta hace su propio login
-// y lo guarda donde siempre (el llavero del sistema o su carpeta), igual que al usarla directo. de cada una jotah solo lee
-// lo que no es secreto: si hay sesión, la cuenta, el plan y el porcentaje de uso
+// seguridad (jotahcli es público): jotah no usa, no guarda, no muestra ni manda tokens o claves. cada herramienta hace su propio login
+// y lo guarda donde siempre (el llavero del sistema o su carpeta), igual que al usarla directo. de cada una jotah solo toma
+// lo que no es secreto: si hay sesión, la cuenta, el plan y el porcentaje de uso. lo que corre por detrás para eso arranca en
+// tu carpeta personal, no en la que estás mirando
 use crate::json::Json;
 use std::env;
 use std::fs;
@@ -173,11 +174,56 @@ fn not_installed(tool: Tool) -> String {
     format!("{} no está instalado; instálalo con: {}", tool.name(), tool.install())
 }
 
+// en windows, cmd.exe (el que corre los .cmd que deja npm) busca primero en la carpeta actual: con esto no lo hace,
+// así un repo con su propio node.exe no se cuela cuando el .cmd llama a node
+fn no_current_dir(command: &mut Command) {
+    if cfg!(windows) {
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
+}
+
+fn is_script(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"))
+}
+
+// tu carpeta personal (o la temporal si no hay): donde corre lo que jotah abre por detrás
+fn safe_dir() -> PathBuf {
+    let home = crate::home();
+    if home.is_absolute() && home.is_dir() { home } else { env::temp_dir() }
+}
+
+// lo que jotah corre por detrás para leer las cuentas arranca en tu carpeta personal y no en la que estás mirando
+fn background(path: &Path) -> Command {
+    let mut command = Command::new(path);
+    command.current_dir(safe_dir());
+    no_current_dir(&mut command);
+    command
+}
+
+// el código con que terminó: 130 si se cortó con ctrl+c (128 + la señal en macos y linux, STATUS_CONTROL_C_EXIT en windows)
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    match status.code() {
+        Some(code) if code as u32 == 0xC000_013A => 130,
+        Some(code) => code,
+        None => 1,
+    }
+}
+
 fn run(program: &Program, args: &[&str], extra: &[String], dir: &Path, env: &[(&str, &str)]) -> io::Result<i32> {
     let mut command = Command::new(&program.path);
     command.args(args).args(extra).current_dir(dir).envs(env.iter().copied());
+    if is_script(&program.path) {
+        no_current_dir(&mut command);
+    }
     crate::sys::ctrl_c_for(&mut command);
-    Ok(command.status()?.code().unwrap_or(1))
+    Ok(exit_code(command.status()?))
 }
 
 // jotah codex|claude|gemini [lo que sea]: la abre en dir con tu sesión, y lo que venga después se lo pasa tal cual
@@ -412,7 +458,7 @@ fn codex_account(program: Option<&Program>) -> Account {
     }
     if let (Session::Unknown, Some(program)) = (account.session, program) {
         // codex viejo o sin red: login status dice si hay sesión (solo se mira el código: su texto puede traer parte de una clave)
-        let mut command = Command::new(&program.path);
+        let mut command = background(&program.path);
         command.args(["login", "status"]);
         account.session = match quiet(command, Duration::from_secs(10)) {
             Some((0, _)) => Session::Yes,
@@ -428,7 +474,7 @@ fn codex_account(program: Option<&Program>) -> Account {
 
 // habla con codex app-server por stdin y stdout (json por línea): initialize, account/read y account/rateLimits/read
 fn codex_server(path: &Path) -> Option<(Option<Json>, Option<Json>)> {
-    let mut child = Command::new(path).arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = background(path).arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let stdout = child.stdout.take()?;
     let (sender, lines) = mpsc::channel::<String>();
     thread::spawn(move || {
@@ -471,87 +517,101 @@ fn codex_server(path: &Path) -> Option<(Option<Json>, Option<Json>)> {
 
 // lo último que codex anotó en sus sesiones: las líneas token_count traen rate_limits (y nada de la conversación)
 fn codex_rollout(account: &mut Account) {
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
     let mut stack = vec![codex_home().join("sessions")];
     let mut seen = 0;
-    while let Some(dir) = stack.pop() {
+    'walk: while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             seen += 1;
             if seen > 20_000 {
-                break;
+                break 'walk;
             }
             let path = entry.path();
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|extension| extension == "jsonl") {
-                let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-                if newest.as_ref().map_or(true, |(time, _)| modified > *time) {
-                    newest = Some((modified, path));
-                }
+                files.push((meta.modified().unwrap_or(UNIX_EPOCH), path));
             }
         }
     }
-    let Some((modified, path)) = newest else { return };
-    let Ok(mut file) = fs::File::open(&path) else { return };
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    // la sesión más nueva puede no tener todavía una línea de consumo: se prueba con las últimas cinco
+    for (modified, path) in files.into_iter().take(5) {
+        if rollout_limits(&path, modified, account) {
+            return;
+        }
+    }
+}
+
+fn rollout_limits(path: &Path, modified: SystemTime, account: &mut Account) -> bool {
+    use std::io::Seek;
+    let Ok(mut file) = fs::File::open(path) else { return false };
     let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let start = length.saturating_sub(2 * 1024 * 1024);
     let mut bytes = Vec::new();
-    use std::io::Seek;
     if file.seek(io::SeekFrom::Start(start)).is_err() || file.read_to_end(&mut bytes).is_err() {
-        return;
+        return false;
     }
     let text = String::from_utf8_lossy(&bytes);
     for line in text.lines().rev().filter(|line| line.contains("\"token_count\"") && line.contains("\"rate_limits\"")) {
         let Some(limits) = Json::parse(line).and_then(|event| event.path(&["payload", "rate_limits"]).cloned()) else { continue };
-        if !matches!(limits, Json::Object(_)) {
-            continue;
-        }
+        let mut windows = Vec::new();
         for key in ["primary", "secondary"] {
             let Some(window) = limits.get(key) else { continue };
             let (Some(used), Some(minutes)) = (window.get("used_percent").and_then(Json::num), window.get("window_minutes").and_then(Json::num)) else { continue };
-            account.windows.push(Window { label: window_label(minutes), used, resets: window.get("resets_at").and_then(Json::num).map(|at| at as i64) });
+            windows.push(Window { label: window_label(minutes), used, resets: window.get("resets_at").and_then(Json::num).map(|at| at as i64) });
         }
+        if windows.is_empty() {
+            continue;
+        }
+        account.windows = windows;
         if account.plan.is_none() {
             account.plan = limits.get("plan_type").and_then(Json::str).map(String::from);
         }
         account.fetched = modified.duration_since(UNIX_EPOCH).ok().map(|elapsed| elapsed.as_secs() as i64);
-        return;
+        return true;
     }
+    false
 }
 
 // claude: auth status --json dice si hay sesión, la cuenta y el plan; el consumo es el que claude code deja guardado en .claude.json
 fn claude_account(program: Option<&Program>) -> Account {
     let mut account = Account::new(Tool::Claude, program);
-    let saved = fs::read_to_string(claude_json()).ok().and_then(|text| Json::parse(&text));
+    // con una api key (u otra forma que no es la cuenta de claude.ai) no hay consumo de la suscripción que mostrar
+    let mut subscription = true;
     if let Some(program) = program {
-        let mut command = Command::new(&program.path);
+        let mut command = background(&program.path);
         command.args(["auth", "status", "--json"]);
         if let Some((code, output)) = quiet(command, Duration::from_secs(15)) {
             let status = Json::parse(output.trim());
             let logged = status.as_ref().and_then(|status| status.get("loggedIn")).and_then(Json::bool);
+            // sin sesión contesta loggedIn: false; un código 1 sin json es un error (un claude viejo, por ejemplo), no que falte la sesión
             account.session = match (code, logged) {
                 (0, Some(true)) | (0, None) => Session::Yes,
-                (_, Some(false)) | (1, None) => Session::No,
+                (_, Some(false)) => Session::No,
                 _ => Session::Unknown,
             };
             if let Some(status) = status.filter(|_| account.session == Session::Yes) {
                 account.who = status.get("email").and_then(Json::str).map(String::from);
                 account.plan = claude_plan(&status);
-                if status.get("authMethod").and_then(Json::str).is_some_and(|method| method != "claude.ai") && account.who.is_none() {
-                    account.who = status.get("authMethod").and_then(Json::str).map(String::from);
+                if let Some(method) = status.get("authMethod").and_then(Json::str).filter(|method| *method != "claude.ai") {
+                    subscription = false;
+                    if account.who.is_none() {
+                        account.who = Some(method.replace('_', " "));
+                    }
                 }
             }
         }
     }
-    if let Some(saved) = saved.as_ref() {
-        let profile = saved.get("oauthAccount");
-        if account.who.is_none() && account.session != Session::No {
-            account.who = profile.and_then(|profile| profile.get("emailAddress")).and_then(Json::str).map(String::from);
-        }
-        if account.session != Session::No {
-            claude_usage(saved, profile, &mut account);
+    if subscription && account.session != Session::No {
+        if let Some(saved) = fs::read_to_string(claude_json()).ok().and_then(|text| Json::parse(&text)) {
+            let profile = saved.get("oauthAccount");
+            if account.who.is_none() {
+                account.who = profile.and_then(|profile| profile.get("emailAddress")).and_then(Json::str).map(String::from);
+            }
+            claude_usage(&saved, profile, &mut account);
         }
     }
     account
@@ -598,16 +658,20 @@ fn claude_usage(saved: &Json, profile: Option<&Json>, account: &mut Account) {
 // gemini: si hay sesión se ve sin abrir nada (el archivo de gemini cli o el llavero de antigravity); el consumo no queda guardado en la máquina
 fn gemini_account(program: Option<&Program>) -> Account {
     let mut account = Account::new(Tool::Gemini, program);
-    let home = gemini_home();
-    if home.join("oauth_creds.json").is_file() {
-        account.session = Session::Yes;
-        account.who = fs::read_to_string(home.join("google_accounts.json"))
-            .ok()
-            .and_then(|text| Json::parse(&text))
-            .and_then(|json| json.get("active").and_then(Json::str).map(String::from));
-    }
-    if program.is_some_and(is_agy) && account.session != Session::Yes {
-        account.session = agy_session();
+    match program {
+        // antigravity tiene su propio login, aparte del de gemini cli: se ve si hay sesión, pero no con qué cuenta
+        Some(program) if is_agy(program) => account.session = agy_session(),
+        Some(_) => {
+            let home = gemini_home();
+            account.session = gemini_cli_session(&home);
+            if account.session == Session::Yes {
+                account.who = fs::read_to_string(home.join("google_accounts.json"))
+                    .ok()
+                    .and_then(|text| Json::parse(&text))
+                    .and_then(|json| json.get("active").and_then(Json::str).map(String::from));
+            }
+        }
+        None => {}
     }
     if account.session == Session::Yes {
         account.note = Some("el consumo se ve adentro de gemini".into());
@@ -615,11 +679,42 @@ fn gemini_account(program: Option<&Program>) -> Account {
     account
 }
 
+// gemini cli: hay sesión si existe su archivo (no se abre). si la guarda en el llavero o usa una clave de variables de entorno
+// o de otro tipo de cuenta, desde afuera no se puede saber
+fn gemini_cli_session(home: &Path) -> Session {
+    if home.join("oauth_creds.json").is_file() {
+        return Session::Yes;
+    }
+    let variables = [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_ACCESS_TOKEN",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_GEMINI_BASE_URL",
+        "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",
+        "GEMINI_CLI_USE_COMPUTE_ADC",
+        "CLOUD_SHELL",
+    ];
+    let elsewhere = variables.iter().any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+        || home.join("gemini-credentials.json").exists()
+        || home.join(".env").exists();
+    let chosen = fs::read_to_string(home.join("settings.json"))
+        .ok()
+        .and_then(|text| Json::parse(&text))
+        .and_then(|settings| settings.path(&["security", "auth", "selectedType"]).and_then(Json::str).map(String::from));
+    if elsewhere || chosen.is_some_and(|kind| kind != "oauth-personal") {
+        Session::Unknown
+    } else {
+        Session::No
+    }
+}
+
 // antigravity guarda su sesión en el llavero; acá solo se pregunta si existe (sin -w ni -g, no se lee el secreto)
 fn agy_session() -> Session {
     #[cfg(target_os = "macos")]
     {
-        let mut command = Command::new("security");
+        let mut command = background(&crate::sys::system("security"));
         command.args(["find-generic-password", "-s", "gemini", "-a", "antigravity"]);
         match quiet(command, Duration::from_secs(5)) {
             Some((0, _)) => Session::Yes,
@@ -728,5 +823,26 @@ mod tests {
         let stranger = Json::parse(r#"{"accountUuid":"b"}"#).unwrap();
         claude_usage(&saved, Some(&stranger), &mut other);
         assert!(other.windows.is_empty());
+    }
+
+    #[test]
+    fn reads_gemini_cli_session() {
+        let home = env::temp_dir().join(format!("jotah-gemini-test-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        // sin archivo de sesión no hay sesión, salvo que el entorno tenga una clave (entonces no se puede saber)
+        assert!(matches!(gemini_cli_session(&home), Session::No | Session::Unknown));
+        fs::write(home.join("settings.json"), r#"{"security":{"auth":{"selectedType":"vertex-ai"}}}"#).unwrap();
+        assert_eq!(gemini_cli_session(&home), Session::Unknown);
+        fs::write(home.join("oauth_creds.json"), "").unwrap();
+        assert_eq!(gemini_cli_session(&home), Session::Yes);
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn maps_exit_codes() {
+        let status = |script: &str| Command::new("/bin/sh").args(["-c", script]).status().unwrap();
+        assert_eq!(exit_code(status("exit 3")), 3);
+        assert_eq!(exit_code(status("kill -TERM $$")), 143);
     }
 }

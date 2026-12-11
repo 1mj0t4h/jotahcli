@@ -51,9 +51,29 @@ impl Raw {
     }
 }
 
+// cómo estaba la terminal antes de jotah code: se vuelve a poner al salir y después de cada herramienta que se abre desde ahí,
+// por si alguna la deja cambiada (en modo crudo o sin eco)
+#[derive(Clone)]
+pub struct Mode(imp::Mode);
+
+impl Mode {
+    pub fn save() -> Option<Mode> {
+        imp::Mode::save().map(Mode)
+    }
+
+    pub fn restore(&self) {
+        self.0.restore();
+    }
+}
+
 // filas y columnas visibles
 pub fn size() -> (usize, usize) {
     imp::size().filter(|&(rows, cols)| rows > 0 && cols > 0).unwrap_or((24, 80))
+}
+
+// un programa que corrió antes pudo dejar la entrada sin bloqueo: así read y read_line vuelven a esperar las teclas
+pub fn blocking() {
+    imp::blocking();
 }
 
 // convierte lo que manda la terminal (secuencias de escape y utf-8) en teclas; lo que queda a medias se guarda en pending
@@ -69,9 +89,10 @@ pub fn parse(bytes: &[u8], pending: &mut Vec<u8>) -> Vec<Key> {
         match byte {
             0x1b => {
                 let Some(&next) = data.get(at + 1) else {
-                    keys.push(Key::Esc);
-                    at += 1;
-                    continue;
+                    // un esc al final puede ser el principio de una flecha que llega en la próxima lectura:
+                    // queda guardado y, si no llega nada más, es la tecla esc
+                    pending.push(0x1b);
+                    break;
                 };
                 if next != b'[' && next != b'O' {
                     // alt + tecla: se toma como la tecla sola, sin el esc (que cerraría jotah code)
@@ -173,6 +194,7 @@ mod imp {
 
     extern "C" {
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
     }
 
     #[repr(C)]
@@ -187,10 +209,40 @@ mod imp {
     const TIOCGWINSZ: std::ffi::c_ulong = 0x40087468;
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
     const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    const O_NONBLOCK: i32 = 0x4;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+    const O_NONBLOCK: i32 = 0x800;
 
     fn stty(args: &[&str]) -> Option<String> {
-        let output = Command::new("stty").args(args).stdin(Stdio::inherit()).stderr(Stdio::null()).output().ok()?;
+        let output = Command::new(crate::sys::system("stty")).args(args).stdin(Stdio::inherit()).stderr(Stdio::null()).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    // sin O_NONBLOCK en la entrada (algunos programas lo dejan puesto al salir): si no, read no espera y el ciclo gira sin parar
+    pub fn blocking() {
+        unsafe {
+            let flags = fcntl(0, F_GETFL);
+            if flags >= 0 && flags & O_NONBLOCK != 0 {
+                fcntl(0, F_SETFL, flags & !O_NONBLOCK);
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Mode(String);
+
+    impl Mode {
+        pub fn save() -> Option<Mode> {
+            stty(&["-g"]).filter(|saved| !saved.is_empty()).map(Mode)
+        }
+
+        pub fn restore(&self) {
+            stty(&[&self.0]);
+            blocking();
+        }
     }
 
     pub struct Raw {
@@ -204,19 +256,31 @@ mod imp {
             // -icanon: teclas sueltas; -echo: sin eco; -isig: ctrl+c llega como tecla; -ixon y -iexten: ctrl+s, ctrl+q y ctrl+v también
             // min 0 time 1: read espera como mucho 0,1 s
             stty(&["-icanon", "-echo", "-isig", "-ixon", "-iexten", "min", "0", "time", "1"])?;
+            blocking();
             Some(Raw { saved, pending: Vec::new() })
         }
 
         pub fn keys(&mut self) -> Vec<Key> {
-            use std::io::Read;
+            use std::io::{ErrorKind, Read};
             use std::os::unix::io::FromRawFd;
             // el fd 0 tal cual, sin el búfer de std (que esperaría más bytes); ManuallyDrop para no cerrarlo
             let mut stdin = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(0) });
             let mut buffer = [0u8; 256];
-            let read = stdin.read(&mut buffer).unwrap_or(0);
+            let read = match stdin.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) => {
+                    match error.kind() {
+                        ErrorKind::WouldBlock => blocking(),
+                        ErrorKind::Interrupted => {}
+                        // otro error (la terminal se cerró): se espera un poco para no girar sin parar
+                        _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+                    }
+                    return Vec::new();
+                }
+            };
             if read == 0 {
-                // nada en 0,1 s: una secuencia que quedó a medias era un esc suelto
-                return if std::mem::take(&mut self.pending).first() == Some(&0x1b) { vec![Key::Esc] } else { Vec::new() };
+                // nada en 0,1 s: un esc que quedó solo era la tecla esc; otra secuencia a medias se descarta
+                return if std::mem::take(&mut self.pending) == [0x1b] { vec![Key::Esc] } else { Vec::new() };
             }
             super::parse(&buffer[..read], &mut self.pending)
         }
@@ -250,8 +314,15 @@ mod imp {
     const ENABLE_ECHO_INPUT: u32 = 0x4;
     const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x200;
     const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x4;
+    const DISABLE_NEWLINE_AUTO_RETURN: u32 = 0x8;
     const KEY_EVENT: u16 = 1;
     const WAIT_OBJECT_0: u32 = 0;
+    const VK_MENU: u16 = 0x12;
+    const RIGHT_ALT_PRESSED: u32 = 0x1;
+    const LEFT_ALT_PRESSED: u32 = 0x2;
+    const RIGHT_CTRL_PRESSED: u32 = 0x4;
+    const LEFT_CTRL_PRESSED: u32 = 0x8;
+    const ENHANCED_KEY: u32 = 0x100;
 
     // INPUT_RECORD con un KEY_EVENT_RECORD adentro (20 bytes); los otros eventos se descartan
     #[repr(C)]
@@ -293,9 +364,44 @@ mod imp {
         fn GetConsoleScreenBufferInfo(handle: isize, info: *mut ScreenBufferInfo) -> i32;
     }
 
+    #[derive(Clone)]
+    pub struct Mode {
+        input: u32,
+        output: u32,
+    }
+
+    impl Mode {
+        pub fn save() -> Option<Mode> {
+            unsafe {
+                let (mut input, mut output) = (0, 0);
+                if GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mut input) == 0 {
+                    return None;
+                }
+                GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut output);
+                Some(Mode { input, output })
+            }
+        }
+
+        pub fn restore(&self) {
+            unsafe {
+                SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.input);
+                if self.output != 0 {
+                    SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), self.output);
+                }
+            }
+        }
+    }
+
+    // sin O_NONBLOCK en windows: no hay nada que arreglar
+    pub fn blocking() {}
+
     pub struct Raw {
         input: isize,
+        output: isize,
         saved: u32,
+        saved_output: Option<u32>,
+        // la primera mitad de un emoji (par sustituto de utf-16) que llegó sin la segunda
+        high: Option<u16>,
     }
 
     impl Raw {
@@ -311,13 +417,17 @@ mod imp {
                 if SetConsoleMode(input, raw) == 0 {
                     return None;
                 }
-                // un programa que corrió antes (codex, claude) pudo apagar los colores ansi
+                // colores ansi (un programa que corrió antes, como codex o claude, pudo apagarlos) y el fin de línea de las terminales vt:
+                // sin DISABLE_NEWLINE_AUTO_RETURN, conhost baja de línea apenas se escribe la última columna y la pantalla se corre
                 let output = GetStdHandle(STD_OUTPUT_HANDLE);
                 let mut mode = 0;
-                if GetConsoleMode(output, &mut mode) != 0 {
-                    SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-                }
-                Some(Raw { input, saved })
+                let saved_output = if GetConsoleMode(output, &mut mode) != 0 {
+                    SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN);
+                    Some(mode)
+                } else {
+                    None
+                };
+                Some(Raw { input, output, saved, saved_output, high: None })
             }
         }
 
@@ -332,9 +442,23 @@ mod imp {
                 if ReadConsoleInputW(self.input, records.as_mut_ptr(), records.len() as u32, &mut count) == 0 {
                     return keys;
                 }
-                let mut units: Vec<u16> = Vec::new();
+                let mut units: Vec<u16> = self.high.take().into_iter().collect();
                 for record in &records[..count.min(records.len() as u32) as usize] {
-                    if record.event_type != KEY_EVENT || record.key_down == 0 {
+                    if record.event_type != KEY_EVENT {
+                        continue;
+                    }
+                    if record.key_down == 0 {
+                        // alt + un número del teclado numérico (alt+164 es ñ): el carácter llega al soltar alt
+                        if record.virtual_key == VK_MENU && record.unicode != 0 {
+                            units.push(record.unicode);
+                        }
+                        continue;
+                    }
+                    let alt = record.control & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
+                    let ctrl = record.control & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
+                    // mientras se escribe ese número, las teclas del teclado numérico no son flechas
+                    // (alt gr es ctrl + alt y sí escribe; las flechas de siempre traen ENHANCED_KEY)
+                    if alt && !ctrl && record.unicode == 0 && record.control & ENHANCED_KEY == 0 {
                         continue;
                     }
                     let repeat = record.repeat.max(1);
@@ -351,7 +475,8 @@ mod imp {
                         _ => match record.unicode {
                             0x0d => Some(Key::Enter),
                             0x1b => Some(Key::Esc),
-                            0x08 => Some(Key::Backspace),
+                            // 0x7f es ctrl + borrar
+                            0x08 | 0x7f => Some(Key::Backspace),
                             0x09 => Some(Key::Tab),
                             0x03 => Some(Key::CtrlC),
                             0x04 => Some(Key::CtrlD),
@@ -369,6 +494,10 @@ mod imp {
                         units.extend(std::iter::repeat(record.unicode).take(repeat as usize));
                     }
                 }
+                // si la primera mitad de un emoji quedó al final, espera a la segunda en la próxima lectura
+                if units.last().is_some_and(|unit| (0xd800..=0xdbff).contains(unit)) {
+                    self.high = units.pop();
+                }
                 keys.extend(String::from_utf16_lossy(&units).chars().map(Key::Char));
             }
             keys
@@ -377,7 +506,12 @@ mod imp {
 
     impl Drop for Raw {
         fn drop(&mut self) {
-            unsafe { SetConsoleMode(self.input, self.saved) };
+            unsafe {
+                SetConsoleMode(self.input, self.saved);
+                if let Some(mode) = self.saved_output {
+                    SetConsoleMode(self.output, mode);
+                }
+            }
         }
     }
 
@@ -402,8 +536,9 @@ mod tests {
         assert_eq!(parse(b"\x1b[A\x1b[B\x1bOC\x1b[1;5D", &mut pending), vec![Key::Up, Key::Down, Key::Right, Key::Left]);
         assert_eq!(parse(b"\x1b[5~\x1b[3~\x7f\r\n", &mut pending), vec![Key::PageUp, Key::Delete, Key::Backspace, Key::Enter]);
         assert_eq!(parse("añ".as_bytes(), &mut pending), vec![Key::Char('a'), Key::Char('ñ')]);
-        assert_eq!(parse(b"\x1b", &mut pending), vec![Key::Esc]);
         assert!(pending.is_empty());
+        // alt + tecla: la tecla sola
+        assert_eq!(parse(b"\x1bx", &mut pending), vec![Key::Char('x')]);
     }
 
     #[test]
@@ -414,5 +549,10 @@ mod tests {
         let bytes = "é".as_bytes();
         assert_eq!(parse(&bytes[..1], &mut pending), vec![]);
         assert_eq!(parse(&bytes[1..], &mut pending), vec![Key::Char('é')]);
+        // un esc solo al final espera: puede ser el principio de una flecha cortada en dos lecturas
+        assert_eq!(parse(b"\x1b", &mut pending), vec![]);
+        assert_eq!(pending, vec![0x1b]);
+        assert_eq!(parse(b"[B", &mut pending), vec![Key::Down]);
+        assert!(pending.is_empty());
     }
 }
