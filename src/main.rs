@@ -1,6 +1,6 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome la carpeta jotahbook de esta máquina, servida en localhost), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (git pull, compila e instala lo último de jotahcli) y version (la versión de jotah)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome la carpeta jotahbook de esta máquina, servida en localhost), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
@@ -83,7 +83,10 @@ fn afk(args: &[String]) -> io::Result<i32> {
 
 // jotah version: solo la versión de jotah
 fn version() -> i32 {
-    println!("jotah {}", env!("CARGO_PKG_VERSION"));
+    match update::BUILD {
+        Some(build) => println!("jotah {} (build {build})", env!("CARGO_PKG_VERSION")),
+        None => println!("jotah {}", env!("CARGO_PKG_VERSION")),
+    }
     0
 }
 

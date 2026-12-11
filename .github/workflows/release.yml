@@ -1,0 +1,55 @@
+# cada push a main compila jotah para windows, macos y linux y lo publica como release build-<número>
+# jotah update baja de acá el exe de su plataforma
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: jotah-windows-x64.exe, exe: jotah.exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: jotah-macos-arm64, exe: jotah }
+          - { os: macos-latest, target: x86_64-apple-darwin, asset: jotah-macos-x64, exe: jotah }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, asset: jotah-linux-x64, exe: jotah }
+    runs-on: ${{ matrix.os }}
+    env:
+      JOTAH_BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo test
+        if: matrix.target != 'x86_64-apple-darwin'
+      - run: cargo build --release --target ${{ matrix.target }}
+      - run: mv target/${{ matrix.target }}/release/${{ matrix.exe }} ${{ matrix.asset }}
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message || github.sha }}
+        run: |
+          gh release create "build-${{ github.run_number }}" jotah-* \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" --latest \
+            --title "build ${{ github.run_number }}" --notes "$NOTES"

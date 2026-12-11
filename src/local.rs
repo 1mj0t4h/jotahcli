@@ -39,7 +39,3 @@ pub fn find(name: &str, valid: fn(&Path) -> bool) -> Option<PathBuf> {
     candidates(name).into_iter().find(|dir| valid(dir))
 }
 
-// la carpeta de proyectos donde clonar uno que no está: ~/Projects
-pub fn projects_dir() -> PathBuf {
-    crate::home().join(PROJECT_DIRS[0])
-}

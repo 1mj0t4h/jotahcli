@@ -1,47 +1,45 @@
-// jotah update: deja jotah en lo último de main
-// busca el clon local de jotahcli (la variable JOTAHCLI o las mismas carpetas que jotah book; si no está, lo clona en ~/Projects),
-// hace git pull, lo compila con cargo build --release y corre jotah --install con el exe nuevo
-// necesita git y rust (https://rustup.rs) en esta máquina
+// jotah update: deja jotah en lo último de main sin compilar nada
+// cada push a main compila jotah en github actions y lo publica como release (build-<número>, .github/workflows/release.yml)
+// update mira la última release, baja el exe de esta plataforma con curl (viene con windows 10+ y macos) y corre <exe nuevo> --install
 use std::env;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const NAME: &str = "jotahcli";
-const ENV: &str = "JOTAHCLI";
-const REPO: &str = "https://github.com/1mj0t4h/jotahcli";
+const REPO: &str = "1mj0t4h/jotahcli";
+// el número de build lo pone el workflow al compilar; compilado a mano no hay
+pub const BUILD: Option<&str> = option_env!("JOTAH_BUILD");
 
-// un clon de jotahcli: tiene git y un Cargo.toml del paquete jotah
-fn is_clone(dir: &Path) -> bool {
-    dir.join(".git").exists()
-        && fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|text| text.lines().any(|line| line.replace(' ', "") == "name=\"jotah\""))
-}
-
-fn has(tool: &str) -> bool {
-    Command::new(tool).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-}
-
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).stderr(Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-// corre el comando mostrando su salida; Err con el porqué si falla
-fn step(command: &mut Command, what: &str) -> Result<(), String> {
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(_) => Err(format!("falló {what}")),
-        Err(error) => Err(format!("no pude correr {what}: {error}")),
+// el nombre del exe de esta plataforma en las releases
+fn asset() -> Option<&'static str> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "x86_64") => Some("jotah-windows-x64.exe"),
+        ("windows", "aarch64") => Some("jotah-windows-arm64.exe"),
+        ("macos", "aarch64") => Some("jotah-macos-arm64"),
+        ("macos", "x86_64") => Some("jotah-macos-x64"),
+        ("linux", "x86_64") => Some("jotah-linux-x64"),
+        _ => None,
     }
 }
 
-fn find() -> Result<Option<PathBuf>, String> {
-    if let Some(value) = env::var_os(ENV).filter(|value| !value.is_empty()) {
-        let dir = PathBuf::from(value);
-        return if is_clone(&dir) { Ok(Some(dir)) } else { Err(format!("{ENV} apunta a {}, pero ahí no hay un clon de {NAME}", dir.display())) };
+fn curl() -> Command {
+    let mut command = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    command.args(["-fsSL", "--retry", "2", "-H", "User-Agent: jotahcli"]);
+    command
+}
+
+// el tag de la última release (build-<número>)
+fn latest_tag() -> Result<String, String> {
+    let output = curl()
+        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("no pude correr curl: {error}"))?;
+    if !output.status.success() {
+        return Err("no pude ver la última versión en github (¿hay internet?)".into());
     }
-    Ok(crate::local::find(NAME, is_clone))
+    crate::pass::json_field(&String::from_utf8_lossy(&output.stdout), "tag_name").ok_or_else(|| "github no devolvió la última versión".into())
 }
 
 pub fn update() -> io::Result<i32> {
@@ -52,56 +50,37 @@ pub fn update() -> io::Result<i32> {
 }
 
 fn run() -> Result<(), String> {
-    if !has("git") {
-        return Err("jotah update necesita git: https://git-scm.com".into());
-    }
-    if !has("cargo") {
-        return Err("jotah update necesita rust para compilar: https://rustup.rs".into());
-    }
-    let dir = match find()? {
-        Some(dir) => {
-            println!("{NAME} en {}", dir.display());
-            let before = git(&dir, &["rev-parse", "HEAD"]);
-            if git(&dir, &["status", "--porcelain", "--untracked-files=no"]).is_some_and(|changes| !changes.is_empty()) {
-                return Err(format!("{} tiene cambios sin commitear; guárdalos o descártalos y corre jotah update de nuevo", dir.display()));
-            }
-            step(Command::new("git").arg("-C").arg(&dir).args(["pull", "--ff-only"]), "git pull")?;
-            if before.is_some() && before == git(&dir, &["rev-parse", "HEAD"]) {
-                println!("el código ya estaba al día; igual lo compilo e instalo");
-            }
-            dir
-        }
-        None => {
-            let parent = crate::local::projects_dir();
-            let dir = parent.join(NAME);
-            if dir.exists() {
-                return Err(format!("{} existe pero no es un clon de {NAME}; pon la ruta del clon en la variable {ENV}", dir.display()));
-            }
-            fs::create_dir_all(&parent).map_err(|error| format!("no pude crear {}: {error}", parent.display()))?;
-            println!("no encontré {NAME}; lo clono en {}", dir.display());
-            step(Command::new("git").arg("clone").arg(REPO).arg(&dir), "git clone")?;
-            dir
-        }
+    let Some(asset) = asset() else {
+        return Err(format!("no hay jotah compilado para {} {}", env::consts::OS, env::consts::ARCH));
     };
-    step(Command::new("cargo").args(["build", "--release"]).current_dir(&dir), "cargo build --release")?;
-    let exe = dir.join("target").join("release").join(if cfg!(windows) { "jotah.exe" } else { "jotah" });
-    step(Command::new(&exe).arg("--install"), "jotah --install")?;
-    if let Some(commit) = git(&dir, &["log", "-1", "--format=%h %s"]) {
-        println!("jotah quedó en {commit}");
+    let tag = latest_tag()?;
+    let latest = tag.trim_start_matches("build-");
+    if BUILD == Some(latest) {
+        println!("ya tienes lo último (build {latest})");
+        return Ok(());
+    }
+    println!("bajando build {latest}...");
+    let dir = env::temp_dir().join(format!("jotah-update-{}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|error| format!("no pude crear {}: {error}", dir.display()))?;
+    let exe: PathBuf = dir.join(if cfg!(windows) { "jotah.exe" } else { "jotah" });
+    let url = format!("https://github.com/{REPO}/releases/download/{tag}/{asset}");
+    let downloaded = curl().arg("-o").arg(&exe).arg(&url).status().is_ok_and(|status| status.success());
+    if !downloaded {
+        return Err(format!("no pude bajar {url}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())?;
+    }
+    let installed = Command::new(&exe).arg("--install").status().is_ok_and(|status| status.success());
+    fs::remove_dir_all(&dir).ok();
+    if !installed {
+        return Err("falló la instalación del jotah nuevo".into());
+    }
+    println!("jotah quedó en build {latest}");
+    if crate::IN_PROMPT.get().is_some() {
+        println!("sal de jotah y vuelve a abrirlo para usarlo");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_this_clone() {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        if here.join(".git").exists() {
-            assert!(is_clone(here));
-        }
-        assert!(!is_clone(&here.join("src")));
-    }
 }
