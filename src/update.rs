@@ -1,4 +1,5 @@
-// jotah update: deja jotah en lo último de main sin compilar nada
+// jotah update: deja en lo último jotah (jotahcli) y, si está en esta máquina, la carpeta jotahbook (git pull); sin jotahbook no baja nada de eso
+// jotah no se compila acá:
 // cada push a main compila jotah en github actions y lo publica como release (build-<número>, .github/workflows/release.yml)
 // update mira la última release, baja el exe de esta plataforma con curl (viene con windows 10+ y macos) y corre <exe nuevo> --install
 use std::env;
@@ -43,10 +44,27 @@ fn latest_tag() -> Result<String, String> {
 }
 
 pub fn update() -> io::Result<i32> {
+    update_book();
     Ok(match run() {
         Ok(()) => 0,
         Err(reason) => crate::fail(&reason),
     })
+}
+
+// git pull de jotahbook, si está; un error acá se muestra pero no frena la actualización de jotah
+fn update_book() {
+    let Ok(Some(root)) = crate::book::find() else { return };
+    println!("jotahbook: git pull en {}", root.display());
+    let pulled = Command::new("git").arg("-C").arg(&root).args(["pull", "--ff-only"]).status();
+    match pulled {
+        Ok(status) if status.success() => {}
+        Ok(_) => {
+            crate::fail("no pude actualizar jotahbook (¿cambios sin commitear o ramas que se separaron?); revisa git status ahí");
+        }
+        Err(_) => {
+            crate::fail("no pude actualizar jotahbook: falta git (https://git-scm.com)");
+        }
+    }
 }
 
 fn run() -> Result<(), String> {
@@ -56,10 +74,10 @@ fn run() -> Result<(), String> {
     let tag = latest_tag()?;
     let latest = tag.trim_start_matches("build-");
     if BUILD == Some(latest) {
-        println!("ya tienes lo último (build {latest})");
+        println!("jotah: ya tienes lo último (build {latest})");
         return Ok(());
     }
-    println!("bajando build {latest}...");
+    println!("jotah: bajando build {latest}...");
     let dir = env::temp_dir().join(format!("jotah-update-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|error| format!("no pude crear {}: {error}", dir.display()))?;
     let exe: PathBuf = dir.join(if cfg!(windows) { "jotah.exe" } else { "jotah" });

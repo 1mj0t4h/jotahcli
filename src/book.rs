@@ -23,7 +23,7 @@ fn is_book(dir: &Path) -> bool {
 }
 
 // Ok(Some) la encontró; Ok(None) no está; Err si JOTAHBOOK apunta a una carpeta que no sirve
-fn find() -> Result<Option<PathBuf>, String> {
+pub fn find() -> Result<Option<PathBuf>, String> {
     if let Some(value) = env::var_os(ENV).filter(|value| !value.is_empty()) {
         let dir = PathBuf::from(value);
         return if is_book(&dir) {

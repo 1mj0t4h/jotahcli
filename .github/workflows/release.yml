@@ -29,6 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add ${{ matrix.target }}
+      # datos de versión del exe de windows (res/jotah.rc), que build.rs pasa al linker
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $rc.FullName /nologo /d BUILD=${{ github.run_number }} /fo jotah.res res\jotah.rc
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "JOTAH_RES=$PWD\jotah.res" >> $env:GITHUB_ENV
       - run: cargo test
         if: matrix.target != 'x86_64-apple-darwin'
       - run: cargo build --release --target ${{ matrix.target }}
