@@ -21,6 +21,11 @@ const YELLOW: &str = "\x1b[33m";
 const RESET: &str = "\x1b[0m";
 // cada cuánto se vuelven a leer las cuentas solas
 const REFRESH: Duration = Duration::from_secs(300);
+// lo que ocupa "● codex   " antes de la cuenta, una ventana con solo el porcentaje ("5 h     15 %")
+// y lo mínimo del consumo de dos ventanas en una fila ("5 h     15 %   semana  13 %")
+const ACCOUNT_PREFIX: usize = 10;
+const ONE_WINDOW: usize = 12;
+const MIN_USAGE: usize = 27;
 const READING: &str = "leyendo las cuentas…";
 // los comandos de jotah que se corren fuera de la pantalla y vuelven con enter
 const JOTAH: [&str; 7] = ["login", "logout", "book", "update", "version", "pass", "afk"];
@@ -128,6 +133,20 @@ impl Line {
     // una línea ya armada (los bordes de las cajas), de la que se sabe el ancho
     fn fixed(text: String, width: usize) -> Line {
         Line { text, width, max: width }
+    }
+
+    // lo que queda libre a la derecha
+    fn room(&self) -> usize {
+        self.max.saturating_sub(self.width)
+    }
+
+    // pega otra línea, que tiene que haberse armado con a lo sumo room() de ancho
+    fn append(&mut self, other: Line) -> &mut Line {
+        if other.width <= self.room() {
+            self.text.push_str(&other.text);
+            self.width += other.width;
+        }
+        self
     }
 
     fn push(&mut self, text: &str, style: &str) -> &mut Line {
@@ -258,6 +277,60 @@ fn unquote(text: &str) -> &str {
     text
 }
 
+// lo que se muestra de una cuenta, en partes con su estilo: el email (o si hay sesión), el plan y de dónde salió el programa
+fn identity(account: &Account) -> Vec<Vec<(String, &'static str)>> {
+    let who = account.who.clone().unwrap_or_else(|| if account.session == Session::Yes { "con sesión".into() } else { "sesión sin confirmar".into() });
+    let mut parts = vec![vec![(who, "")]];
+    if let Some(plan) = &account.plan {
+        parts.push(vec![(" · ".into(), DIM), (plan.clone(), "")]);
+    }
+    if let Some(label) = account.label {
+        parts.push(vec![(format!(" ({label})"), DIM)]);
+    }
+    parts
+}
+
+fn identity_width(account: &Account) -> usize {
+    identity(account).iter().flatten().map(|(text, _)| text_width(text)).sum()
+}
+
+// si no entra todo, el plan o de dónde salió quedan afuera enteros (sin un " · " colgando) y solo el email se corta con …
+fn push_identity(line: &mut Line, account: &Account) {
+    for (index, part) in identity(account).into_iter().enumerate() {
+        let width: usize = part.iter().map(|(text, _)| text_width(text)).sum();
+        if index > 0 && width > line.room() {
+            continue;
+        }
+        for (text, style) in &part {
+            line.push(text, style);
+        }
+    }
+}
+
+// si la fila pone algo en la columna del consumo (porcentajes o una nota); "sesión sin confirmar" sola no
+fn uses_column(account: &Account) -> bool {
+    !account.windows.is_empty() || account.note.is_some()
+}
+
+// si estabas adentro de base, la carpeta de base de donde venías (en ~/projects/jotahcli/src, jotahcli)
+fn came_from(here: &Path, base: &Path) -> Option<String> {
+    let inside = |here: &Path, base: &Path| here.strip_prefix(base).ok().and_then(|rest| rest.components().next()).map(|part| part.as_os_str().to_string_lossy().to_string());
+    let (real_here, real_base) = (fs::canonicalize(here).unwrap_or_else(|_| here.to_path_buf()), fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf()));
+    if let Some(name) = inside(&real_here, &real_base).or_else(|| inside(here, base)) {
+        return Some(name);
+    }
+    if real_here.starts_with(&real_base) {
+        return None;
+    }
+    // un proyecto que es un enlace a otro disco: la carpeta actual llega con la ruta de destino, así que se compara con a dónde lleva
+    // cada una (salvo los enlaces a base o a una carpeta de más arriba, que contienen todo)
+    fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .find(|entry| fs::canonicalize(entry.path()).is_ok_and(|target| !real_base.starts_with(&target) && real_here.starts_with(&target)))
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+}
+
 fn percent_style(used: f64) -> &'static str {
     if used >= 80.0 {
         RED
@@ -274,7 +347,7 @@ fn bar(used: f64, width: usize) -> String {
 }
 
 impl Screen {
-    fn new(dir: PathBuf) -> Screen {
+    fn new(dir: PathBuf, select: Option<String>) -> Screen {
         let mut screen = Screen {
             dir: PathBuf::new(),
             entries: Vec::new(),
@@ -290,7 +363,7 @@ impl Screen {
             loading: None,
             loaded: Instant::now(),
         };
-        screen.open(dir, None);
+        screen.open(dir, select);
         screen
     }
 
@@ -585,19 +658,14 @@ impl Screen {
             return lines(first, second);
         }
         let start = first.width;
-        let who = account.who.clone().unwrap_or_else(|| if account.session == Session::Yes { "con sesión".into() } else { "sesión sin confirmar".into() });
-        first.push(&who, "");
-        if let Some(plan) = &account.plan {
-            first.push(" · ", DIM).push(plan, "");
-        }
-        if let Some(label) = account.label {
-            first.push(&format!(" ({label})"), DIM);
-        }
+        // en una fila, la cuenta se corta en who_width: así el consumo arranca en la misma columna en las tres
+        let mut info = Line::new(if two || !uses_column(account) { first.room() } else { who_width.min(first.room()) });
+        push_identity(&mut info, account);
+        first.append(info);
         let target = if two {
             &mut second
         } else {
-            let column = (start + who_width + 2).max(first.width + 2);
-            first.pad(column);
+            first.pad(start + who_width + 2);
             &mut first
         };
         if account.windows.is_empty() {
@@ -629,22 +697,22 @@ impl Screen {
         let compact = !two && (rows < 17 || cols < 50);
         let inner = cols.saturating_sub(4);
         let now = ai::now();
-        let who_width = self
+        // el ancho de la columna de las cuentas: la más larga de las que ponen algo en la columna del consumo, salvo que no deje
+        // lugar para los porcentajes (entonces se corta); si ni así entra una ventana, no se reserva columna
+        let widest = self
             .accounts
-            .as_ref()
-            .and_then(|accounts| {
-                accounts
-                    .iter()
-                    .filter(|account| account.installed && account.session != Session::No)
-                    .map(|account| {
-                        account.who.as_deref().map_or(10, text_width)
-                            + account.plan.as_deref().map_or(0, |plan| text_width(plan) + 3)
-                            + account.label.map_or(0, |label| text_width(label) + 3)
-                    })
-                    .max()
-            })
-            .unwrap_or(10)
-            .min(inner / 3);
+            .iter()
+            .flatten()
+            .filter(|account| account.installed && account.session != Session::No && uses_column(account))
+            .map(identity_width)
+            .max()
+            .unwrap_or(0);
+        let line_width = if compact { cols } else { inner };
+        let who_width = if line_width >= ACCOUNT_PREFIX + 12 + 2 + ONE_WINDOW {
+            widest.min(line_width.saturating_sub(ACCOUNT_PREFIX + 2 + MIN_USAGE).max(12))
+        } else {
+            widest
+        };
         let dir = home_relative(&self.dir);
         let build = crate::update::BUILD.map(|build| format!(" build {build} ")).unwrap_or_default();
         let boxed = |content: Line| -> Line {
@@ -800,34 +868,55 @@ impl Screen {
     }
 }
 
-// el consumo, con el detalle que entre: barras y cuándo vuelve a cero, solo barras, o solo porcentajes
+// el consumo, con el detalle que entre: barras y cuándo vuelve a cero, solo barras, o solo porcentajes;
+// si ni así entran todas las ventanas, van las que entren enteras (nunca "semana" sin su número)
 fn usage(account: &Account, now: i64, room: usize) -> Vec<(String, &'static str)> {
-    let mut pieces: Vec<(String, &'static str)> = Vec::new();
+    let windows = |level: usize| -> Vec<Vec<(String, &'static str)>> {
+        account
+            .windows
+            .iter()
+            .map(|window| {
+                // si ya pasó la hora en que vuelve a cero, lo guardado es de antes: ahora está en 0
+                let reset = window.resets.filter(|resets| *resets > now);
+                let used = if window.resets.is_some() && reset.is_none() { 0.0 } else { window.used };
+                let style = percent_style(used);
+                let mut pieces = vec![(format!("{:<7}", window.label), DIM)];
+                if level >= 2 {
+                    pieces.push((format!("{} ", bar(used, 10)), style));
+                }
+                pieces.push((format!("{used:>3.0} %"), style));
+                if level == 3 {
+                    // redondeado al minuto de arriba: "menos de 1 min" no entra en las 14 columnas
+                    let reset = reset.map(|resets| format!(" ↻ {}", ai::span(resets - now + 59))).unwrap_or_default();
+                    pieces.push((format!("{reset:<14}"), DIM));
+                }
+                pieces
+            })
+            .collect()
+    };
+    let width = |pieces: &[(String, &'static str)]| pieces.iter().map(|(text, _)| text_width(text)).sum::<usize>();
+    let mut chosen = Vec::new();
     for level in [3, 2, 1] {
-        pieces.clear();
-        for (index, window) in account.windows.iter().enumerate() {
-            // si ya pasó la hora en que vuelve a cero, lo guardado es de antes: ahora está en 0
-            let reset = window.resets.filter(|resets| *resets > now);
-            let used = if window.resets.is_some() && reset.is_none() { 0.0 } else { window.used };
-            let style = percent_style(used);
-            if index > 0 {
-                pieces.push(("   ".into(), ""));
-            }
-            pieces.push((format!("{:<7}", window.label), DIM));
-            if level >= 2 {
-                pieces.push((format!("{} ", bar(used, 10)), style));
-            }
-            pieces.push((format!("{used:>3.0} %"), style));
-            if level == 3 {
-                let reset = reset.map(|resets| format!(" ↻ {}", ai::span(resets - now))).unwrap_or_default();
-                pieces.push((format!("{reset:<14}"), DIM));
-            }
-        }
-        if pieces.iter().map(|(text, _)| text_width(text)).sum::<usize>() <= room {
+        chosen = windows(level);
+        let total = chosen.iter().map(|pieces| width(pieces)).sum::<usize>() + 3 * chosen.len().saturating_sub(1);
+        if total <= room {
             break;
         }
     }
-    pieces
+    let mut shown: Vec<(String, &'static str)> = Vec::new();
+    let mut filled = 0;
+    for pieces in chosen {
+        let gap = if shown.is_empty() { 0 } else { 3 };
+        if filled + gap + width(&pieces) > room {
+            break;
+        }
+        if gap > 0 {
+            shown.push(("   ".into(), ""));
+        }
+        filled += gap + width(&pieces);
+        shown.extend(pieces);
+    }
+    shown
 }
 
 // lo que corrió pudo dejar la terminal cambiada (modo crudo, sin eco, sin bloqueo): vuelve como estaba antes de jotah code
@@ -881,18 +970,31 @@ fn pause() {
     io::stdin().lock().read_line(&mut line).ok();
 }
 
-// jotah code [carpeta]
+// jotah code [carpeta]: sin carpeta abre tu carpeta de proyectos (o tu home si no hay) con elegida la carpeta donde estabas;
+// jotah code . abre la carpeta actual
 pub fn code(args: &[String]) -> io::Result<i32> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Ok(crate::fail("jotah code necesita una terminal"));
     }
-    let here = env::current_dir()?;
-    // una ruta con espacios puede venir sin comillas: se juntan las palabras
-    let start = if args.is_empty() { here } else { expand(&args.join(" "), &here) };
+    // la carpeta actual puede no existir más (un worktree borrado desde otra pestaña): sin carpeta no hace falta
+    let here = env::current_dir().ok();
+    let (start, select) = if args.is_empty() {
+        let Some(base) = crate::local::projects()
+            .or_else(|| Some(crate::home()).filter(|home| home.is_absolute() && fs::read_dir(home).is_ok()))
+            .or_else(|| here.clone())
+        else {
+            return Ok(crate::fail("no encontré tu carpeta de proyectos, tu home ni la carpeta actual"));
+        };
+        let select = here.as_deref().and_then(|here| came_from(here, &base));
+        (base, select)
+    } else {
+        // una ruta con espacios puede venir sin comillas: se juntan las palabras
+        (expand(&args.join(" "), here.as_deref().unwrap_or(Path::new(""))), None)
+    };
     if !start.is_dir() {
         return Ok(crate::fail(&format!("{} no es una carpeta", start.display())));
     }
-    let mut screen = Screen::new(start);
+    let mut screen = Screen::new(start, select);
     screen.load_accounts(false);
     let original = term::Mode::save();
     let Some(first) = term::Raw::enter() else { return Ok(crate::fail("no pude poner la terminal en modo jotah code")) };
@@ -1029,11 +1131,11 @@ mod tests {
 
     #[test]
     fn fits_any_terminal_size() {
-        let dir = env::temp_dir().join(format!("jotah-code-test-{}", std::process::id()));
+        let dir = crate::TempDir::new("code-test");
         for name in ["heynow", "jotahbook", "mis notas", "日本語のフォルダ", "cafe\u{301}"] {
             fs::create_dir_all(dir.join(name)).unwrap();
         }
-        let mut screen = Screen::new(dir.clone());
+        let mut screen = Screen::new(dir.to_path_buf(), None);
         let window = |label: &str, used: f64, resets: i64| ai::Window { label: label.into(), used, resets: Some(resets) };
         let now = ai::now();
         screen.accounts = Some(
@@ -1066,7 +1168,167 @@ mod tests {
                 assert!(cols < 3 || lines[row - 1].text.contains('>'), "{rows}x{cols}: el cursor no está en la línea para escribir");
             }
         }
-        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn opens_where_you_came_from() {
+        let root = crate::TempDir::new("code-base");
+        let base = root.join("projects");
+        fs::create_dir_all(base.join("jotahcli").join("src")).unwrap();
+        fs::create_dir_all(base.join("heynow")).unwrap();
+        assert_eq!(came_from(&base.join("jotahcli").join("src"), &base), Some("jotahcli".to_string()));
+        assert_eq!(came_from(&base, &base), None);
+        assert_eq!(came_from(Path::new("/"), &base), None);
+        let screen = Screen::new(base.clone(), came_from(&base.join("jotahcli"), &base));
+        assert_eq!(screen.name(screen.selected), Some("jotahcli"));
+        // un proyecto que está en projects como enlace a otra carpeta también queda elegido; un enlace a una carpeta
+        // que contiene a projects (como root) no, porque cualquier carpeta de por ahí estaría "adentro"
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(root.join("afuera").join("proyecto").join("src")).unwrap();
+            fs::create_dir_all(root.join("otra")).unwrap();
+            std::os::unix::fs::symlink(root.join("afuera").join("proyecto"), base.join("enlace")).unwrap();
+            std::os::unix::fs::symlink(&*root, base.join("arriba")).unwrap();
+            assert_eq!(came_from(&root.join("afuera").join("proyecto").join("src"), &base), Some("enlace".to_string()));
+            assert_eq!(came_from(&base.join("enlace").join("src"), &base), Some("enlace".to_string()));
+            assert_eq!(came_from(&root.join("otra"), &base), None);
+        }
+    }
+
+    fn account_with_usage(tool: Tool, who: &str, plan: &str, now: i64) -> Account {
+        Account {
+            tool,
+            installed: true,
+            label: None,
+            session: Session::Yes,
+            who: Some(who.into()),
+            plan: Some(plan.into()),
+            windows: vec![ai::Window { label: "5 h".into(), used: 15.0, resets: Some(now + 3600) }, ai::Window { label: "semana".into(), used: 13.0, resets: Some(now + 86_400) }],
+            fetched: None,
+            note: None,
+        }
+    }
+
+    // la fila de cada herramienta, sin colores
+    fn account_rows(screen: &mut Screen, rows: usize, cols: usize) -> (String, String, String) {
+        let (lines, _, _) = screen.layout(rows, cols);
+        let plain: Vec<String> = lines.iter().map(|line| strip(&line.text)).collect();
+        let row = |name: &str| plain.iter().find(|line| line.contains(name)).cloned().unwrap_or_default();
+        (row("codex "), row("claude "), row("gemini "))
+    }
+
+    // en qué columna arranca algo de una fila
+    fn column(line: &str, text: &str) -> Option<usize> {
+        line.find(text).map(|at| text_width(&line[..at]))
+    }
+
+    #[test]
+    fn aligns_usage_columns() {
+        let dir = crate::TempDir::new("code-align");
+        let mut screen = Screen::new(dir.to_path_buf(), None);
+        let now = ai::now();
+        screen.accounts = Some(vec![
+            account_with_usage(Tool::Codex, "alguien.con.un.nombre@largo.example.com", "team", now),
+            account_with_usage(Tool::Claude, "corto@example.com", "max 5x", now),
+        ]);
+        // sin cajas, con cajas en una fila y en una terminal angosta: "5 h" en la misma columna, y barras en las dos o en ninguna
+        for (rows, cols) in [(14, 120), (22, 98), (22, 80), (14, 60), (14, 40)] {
+            let (codex, claude, _) = account_rows(&mut screen, rows, cols);
+            assert_eq!(column(&codex, "5 h"), column(&claude, "5 h"), "{rows}x{cols}\n{codex}\n{claude}");
+            assert_eq!(codex.contains('░'), claude.contains('░'), "{rows}x{cols}\n{codex}\n{claude}");
+            // una ventana se muestra entera o no se muestra: nunca "semana" sin su número
+            for line in [&codex, &claude] {
+                assert_eq!(line.contains("semana"), line.contains("13 %"), "{rows}x{cols}\n{line}");
+            }
+        }
+        // si no entra ni una ventana, no se reserva columna: la cuenta usa la fila entera en vez de cortarse en 12
+        let (_, claude, _) = account_rows(&mut screen, 14, 30);
+        assert!(claude.contains("corto@example.com"), "{claude}");
+        // una fila sin nada en la columna del consumo ("sesión sin confirmar (antigravity)") no la corre ni se corta
+        let unconfirmed = Account {
+            tool: Tool::Gemini,
+            installed: true,
+            label: Some("antigravity"),
+            session: Session::Unknown,
+            who: None,
+            plan: None,
+            windows: Vec::new(),
+            fetched: None,
+            note: None,
+        };
+        screen.accounts = Some(vec![
+            account_with_usage(Tool::Codex, "corto@example.com", "plus", now),
+            account_with_usage(Tool::Claude, "otro@example.com", "max 5x", now),
+            unconfirmed,
+        ]);
+        for (rows, cols) in [(14, 120), (22, 98)] {
+            let (codex, claude, gemini) = account_rows(&mut screen, rows, cols);
+            // la columna arranca a dos espacios de la cuenta más larga de las que tienen consumo ("otro@example.com · max 5x")
+            assert_eq!(column(&claude, "5 h"), column(&claude, "otro@").map(|at| at + 25 + 2), "{rows}x{cols}\n{claude}");
+            assert_eq!(column(&codex, "5 h"), column(&claude, "5 h"), "{rows}x{cols}\n{codex}\n{claude}");
+            assert!(gemini.contains("sesión sin confirmar (antigravity)"), "{rows}x{cols}\n{gemini}");
+        }
+    }
+
+    #[test]
+    fn cuts_accounts_whole() {
+        let account = Account {
+            tool: Tool::Gemini,
+            installed: true,
+            label: Some("antigravity"),
+            session: Session::Yes,
+            who: Some("corto@example.com".into()),
+            plan: Some("un plan largo".into()),
+            windows: Vec::new(),
+            fetched: None,
+            note: None,
+        };
+        let shown = |room: usize| {
+            let mut line = Line::new(room);
+            push_identity(&mut line, &account);
+            assert!(line.width <= room, "{room}: {}", line.text);
+            strip(&line.text)
+        };
+        assert_eq!(shown(60), "corto@example.com · un plan largo (antigravity)");
+        // sin lugar para el plan, queda afuera entero (sin un " · " colgando) y entra de dónde salió
+        assert_eq!(shown(32), "corto@example.com (antigravity)");
+        assert_eq!(shown(20), "corto@example.com");
+        assert_eq!(shown(10), "corto@exa…");
+    }
+
+    #[test]
+    fn shows_whole_windows() {
+        let now = 1_000_000;
+        let mut account = account_with_usage(Tool::Codex, "corto@example.com", "plus", now);
+        account.windows[0].resets = Some(now + 30);
+        let text = |room: usize| -> String { usage(&account, now, room).into_iter().map(|(text, _)| text).collect() };
+        // a menos de un minuto de volver a cero dice 1 min, que entra en la columna
+        assert!(text(200).contains("↻ 1 min "), "{}", text(200));
+        assert!(!text(200).contains("menos"), "{}", text(200));
+        // con lugar para una sola ventana va la primera entera, sin "semana" cortada
+        assert_eq!(text(20), format!("{:<7}{:>3} %", "5 h", 15));
+        assert_eq!(text(5), "");
+        for room in 0..80 {
+            assert!(text_width(&text(room)) <= room, "{room}: {}", text(room));
+        }
+    }
+
+    // el texto sin sus secuencias de color
+    fn strip(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     #[test]

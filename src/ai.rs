@@ -827,15 +827,13 @@ mod tests {
 
     #[test]
     fn reads_gemini_cli_session() {
-        let home = env::temp_dir().join(format!("jotah-gemini-test-{}", std::process::id()));
-        fs::create_dir_all(&home).unwrap();
+        let home = crate::TempDir::new("gemini-test");
         // sin archivo de sesión no hay sesión, salvo que el entorno tenga una clave (entonces no se puede saber)
         assert!(matches!(gemini_cli_session(&home), Session::No | Session::Unknown));
         fs::write(home.join("settings.json"), r#"{"security":{"auth":{"selectedType":"vertex-ai"}}}"#).unwrap();
         assert_eq!(gemini_cli_session(&home), Session::Unknown);
         fs::write(home.join("oauth_creds.json"), "").unwrap();
         assert_eq!(gemini_cli_session(&home), Session::Yes);
-        fs::remove_dir_all(&home).ok();
     }
 
     #[test]

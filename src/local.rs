@@ -39,3 +39,49 @@ pub fn find(name: &str, valid: fn(&Path) -> bool) -> Option<PathBuf> {
     candidates(name).into_iter().find(|dir| valid(dir))
 }
 
+// tu carpeta de proyectos: la primera de PROJECT_DIRS que exista en tu home (sin el escritorio), donde abre jotah code
+pub fn projects() -> Option<PathBuf> {
+    projects_in(&crate::home())
+}
+
+// sin un home de verdad (relativo, o / como en algunos contenedores, donde dev sería /dev) no hay carpeta de proyectos.
+// en macos no se mira adentro de Documents: listarla puede hacer que el sistema pida permiso
+fn projects_in(home: &Path) -> Option<PathBuf> {
+    if !home.is_absolute() || home.parent().is_none() {
+        return None;
+    }
+    PROJECT_DIRS
+        .iter()
+        .filter(|dir| **dir != "Desktop" && !(cfg!(target_os = "macos") && dir.starts_with("Documents/")))
+        .find_map(|dir| dir.split('/').try_fold(home.to_path_buf(), |path, part| real_child(&path, part)))
+}
+
+// la carpeta de dir que se llama name, con el nombre como está en el disco: en macos ~/Projects también abre ~/projects,
+// pero arriba tiene que verse como se llama de verdad
+fn real_child(dir: &Path, name: &str) -> Option<PathBuf> {
+    let names: Vec<std::ffi::OsString> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.file_name()).collect();
+    let exact = names.iter().filter(|found| found.to_str() == Some(name));
+    let similar = names.iter().filter(|found| found.to_str().is_some_and(|found| found != name && found.eq_ignore_ascii_case(name)));
+    exact.chain(similar).map(|found| dir.join(found)).find(|path| path.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_projects_folder() {
+        let home = crate::TempDir::new("local-test");
+        std::fs::create_dir_all(home.join("Desktop")).unwrap();
+        assert_eq!(projects_in(&home), None);
+        std::fs::create_dir_all(home.join("dev")).unwrap();
+        assert_eq!(projects_in(&home), Some(home.join("dev")));
+        // projects va antes que dev, y se ve con su nombre real aunque la lista diga Projects primero
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        assert_eq!(projects_in(&home), Some(home.join("projects")));
+        // sin un home de verdad no hay carpeta de proyectos (con home en / sería /dev)
+        assert_eq!(projects_in(Path::new("relativa")), None);
+        assert_eq!(projects_in(Path::new("/")), None);
+    }
+}
+
