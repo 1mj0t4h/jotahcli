@@ -1,6 +1,6 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome la carpeta jotahbook de esta máquina, servida en localhost), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (escribe jotahbook/book.html con los .md de esa carpeta y lo abre en chrome), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
@@ -29,7 +29,7 @@ const BANNER: [&str; 6] = [
     " _/ | \\_____/  \\__|  \\___,_| |_| |_|    \\____| |_| |_|",
     "|__/",
 ];
-// se marca al abrir el prompt: ahí jotah book deja el servidor corriendo y vuelve al >
+// se marca al abrir el prompt: ahí jotah update avisa que hay que volver a abrir jotah
 pub static IN_PROMPT: OnceLock<()> = OnceLock::new();
 const EXIT: [&str; 6] = ["exit", "quit", "salir", "q", "/bye", "/exit"];
 
