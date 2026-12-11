@@ -1,6 +1,6 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (escribe jotahbook/book.html con los .md de esa carpeta y lo abre en chrome), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome el viewer de la carpeta jotahbook de esta máquina, en localhost:8080), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (baja e instala el último jotah de las releases de github) y version (la versión de jotah)
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita

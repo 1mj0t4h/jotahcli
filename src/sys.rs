@@ -48,6 +48,9 @@ mod imp {
         }
     }
 
+    // en windows el manejador de jotah no se hereda: el comando hijo recibe ctrl+c igual
+    pub fn ctrl_c_for(_command: &mut std::process::Command) {}
+
     pub fn read_hidden() -> io::Result<Option<String>> {
         let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
         let mut mode = 0;
@@ -85,6 +88,17 @@ mod imp {
         unsafe { signal(2, 1) };
     }
 
+    // un SIG_IGN sí se hereda: el comando hijo (node en jotah book) vuelve a cerrarse con ctrl+c
+    pub fn ctrl_c_for(command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                signal(2, 0);
+                Ok(())
+            });
+        }
+    }
+
     fn stty(argument: &str) -> bool {
         Command::new("stty").arg(argument).stdin(Stdio::inherit()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
     }
@@ -102,4 +116,4 @@ mod imp {
     }
 }
 
-pub use imp::{random, read_hidden, setup_console};
+pub use imp::{ctrl_c_for, random, read_hidden, setup_console};
