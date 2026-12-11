@@ -20,9 +20,6 @@ const ENV: &str = "JOTAHBOOK";
 const PORT: u16 = 4848;
 // lo que responde /__jotah, para reconocer un jotah book que ya está corriendo en el puerto
 const SIGNATURE: &str = "jotah book";
-const PROJECT_DIRS: [&str; 12] = [
-    "Projects", "projects", "Proyectos", "proyectos", "dev", "code", "repos", "src", "Documents/GitHub", "Documents/Projects", "source/repos", "Desktop",
-];
 const BLOCKED_EXTENSIONS: [&str; 4] = ["pem", "key", "p12", "pfx"];
 
 // la url del book que ya sirve este jotah (en el prompt, el servidor sigue mientras jotah esté abierto)
@@ -30,33 +27,6 @@ static SERVING: OnceLock<String> = OnceLock::new();
 
 fn is_book(dir: &Path) -> bool {
     dir.is_dir() && dir.join("book").is_dir()
-}
-
-fn named_book(dir: &Path) -> bool {
-    dir.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(NAME))
-}
-
-// las carpetas donde puede estar jotahbook, en orden; sin repetir
-fn candidates() -> Vec<PathBuf> {
-    let mut list = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        list.extend(cwd.ancestors().filter(|dir| named_book(dir)).map(Path::to_path_buf));
-        list.push(cwd.join(NAME));
-        if let Some(parent) = cwd.parent() {
-            list.push(parent.join(NAME));
-        }
-    }
-    let home = crate::home();
-    if !home.as_os_str().is_empty() {
-        list.extend(PROJECT_DIRS.iter().map(|dir| home.join(dir).join(NAME)));
-        list.push(home.join(NAME));
-    }
-    let mut seen = Vec::new();
-    list.retain(|dir| {
-        let key = dir.to_string_lossy().to_lowercase();
-        if seen.contains(&key) { false } else { seen.push(key); true }
-    });
-    list
 }
 
 // Ok(Some) la encontró; Ok(None) no está; Err si JOTAHBOOK apunta a una carpeta que no sirve
@@ -69,7 +39,7 @@ fn find() -> Result<Option<PathBuf>, String> {
             Err(format!("{ENV} apunta a {}, pero ahí no hay una carpeta {NAME} con book adentro", dir.display()))
         };
     }
-    Ok(candidates().into_iter().find(|dir| is_book(dir)))
+    Ok(crate::local::find(NAME, is_book))
 }
 
 pub fn book() -> io::Result<i32> {

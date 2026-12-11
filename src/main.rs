@@ -1,14 +1,16 @@
 // jotah: mi cli; abre un prompt (>) donde cada línea es un comando de jotah, con o sin la palabra jotah delante (afk o jotah afk)
 // jotah <comando> corre uno y sale, desde cualquier terminal, como npm o ng (jotah version, jotah pass)
-// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome la carpeta jotahbook de esta máquina, servida en localhost), pass (pide la contraseña de afk y guarda su hash en esta máquina) y version (la versión de jotah)
+// comandos: afk (bloquea la pantalla hasta la contraseña, windows), book (abre en chrome la carpeta jotahbook de esta máquina, servida en localhost), pass (pide la contraseña de afk y guarda su hash en esta máquina), update (git pull, compila e instala lo último de jotahcli) y version (la versión de jotah)
 // los errores se muestran en rojo con una X y el porqué
 // en el prompt también: clear y exit (o /bye); ctrl+c no cierra jotah
 // jotah --install lo copia a una carpeta del path y jotah --uninstall lo quita
 mod book;
 mod crypto;
 mod install;
+mod local;
 mod pass;
 mod sys;
+mod update;
 
 use std::env;
 use std::fs;
@@ -94,6 +96,7 @@ fn execute(mut tokens: Vec<String>) -> i32 {
         "afk" => afk(&tokens[1..]),
         "book" => book::book(),
         "pass" => pass::set_pass(),
+        "update" => update::update(),
         "clear" | "cls" => {
             print!("\x1b[2J\x1b[3J\x1b[H");
             io::stdout().flush().ok();
