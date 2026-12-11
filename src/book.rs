@@ -1,29 +1,19 @@
-// jotah book: busca la carpeta jotahbook en esta máquina, la sirve en http://localhost y abre google chrome en ella
+// jotah book: busca la carpeta jotahbook en esta máquina, escribe jotahbook/book.html con todos sus .md adentro y lo abre en google chrome
+// sin servidor ni puertos: es un solo html que se abre como archivo; el visor (book.html) va dentro de jotah y renderiza el markdown sin internet
 // jotahbook es privado y solo está en la máquina de jotah: si no aparece, se dice en consola y no se abre nada
 // dónde busca: la variable JOTAHBOOK, la carpeta actual o una de sus padres si se llama jotahbook,
 // y jotahbook dentro de la carpeta actual, su padre y las carpetas habituales de proyectos del usuario
-// solo escucha en 127.0.0.1, solo responde a localhost y no sirve archivos ocultos (.git, .env) ni llaves
+// no mete archivos ocultos (.git, .env) ni nada que no sea .md
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::thread;
-use std::time::Duration;
 
 const PAGE: &str = include_str!("book.html");
 const NAME: &str = "jotahbook";
 const ENV: &str = "JOTAHBOOK";
-// el puerto de siempre, para que la pestaña y el historial de chrome sirvan entre una vez y otra
-const PORT: u16 = 4848;
-// lo que responde /__jotah, para reconocer un jotah book que ya está corriendo en el puerto
-const SIGNATURE: &str = "jotah book";
-const BLOCKED_EXTENSIONS: [&str; 4] = ["pem", "key", "p12", "pfx"];
-
-// la url del book que ya sirve este jotah (en el prompt, el servidor sigue mientras jotah esté abierto)
-static SERVING: OnceLock<String> = OnceLock::new();
+const OUTPUT: &str = "book.html";
 
 fn is_book(dir: &Path) -> bool {
     dir.is_dir() && dir.join("book").is_dir()
@@ -43,12 +33,7 @@ fn find() -> Result<Option<PathBuf>, String> {
 }
 
 pub fn book() -> io::Result<i32> {
-    if let Some(url) = SERVING.get() {
-        println!("el book ya está abierto en {url}");
-        open_chrome(url);
-        return Ok(0);
-    }
-    let found = match find() {
+    let root = match find() {
         Ok(Some(dir)) => dir,
         Ok(None) => {
             return Ok(crate::fail(&format!(
@@ -57,54 +42,27 @@ pub fn book() -> io::Result<i32> {
         }
         Err(reason) => return Ok(crate::fail(&reason)),
     };
-    let root = fs::canonicalize(&found)?;
-    let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
-        Ok(listener) => listener,
-        Err(_) if already_running(PORT) => {
-            let url = format!("http://localhost:{PORT}/");
-            println!("el book ya estaba abierto en {url}");
-            open_chrome(&url);
-            return Ok(0);
-        }
-        Err(_) => TcpListener::bind(("127.0.0.1", 0))?,
-    };
-    let port = listener.local_addr()?.port();
-    let url = format!("http://localhost:{port}/");
-    let server = {
-        let root = root.clone();
-        thread::spawn(move || serve(listener, root, port))
-    };
-    println!("{} en {url}", found.display());
-    open_chrome(&url);
-    if crate::IN_PROMPT.get().is_some() {
-        // en el prompt el servidor queda corriendo y se vuelve al >; se cierra al salir de jotah
-        SERVING.set(url).ok();
-        println!("queda abierto mientras jotah siga abierto");
-        return Ok(0);
-    }
-    if io::stdin().is_terminal() {
-        println!("enter para cerrarlo");
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).ok();
-    } else {
-        server.join().ok();
-    }
+    let mut files = Vec::new();
+    list(&root, &root, &mut files);
+    files.sort();
+    let output = root.join(OUTPUT);
+    fs::write(&output, page(&root, &files))?;
+    println!("{} ({} archivos)", output.display(), files.len());
+    open_chrome(&output);
     Ok(0)
 }
 
-fn already_running(port: u16) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)) else { return false };
-    stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
-    if write!(stream, "GET /__jotah HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n").is_err() {
-        return false;
-    }
-    let mut response = String::new();
-    stream.read_to_string(&mut response).ok();
-    response.starts_with("HTTP/1.1 200") && response.ends_with(SIGNATURE)
+// el visor con los .md adentro, como un objeto {ruta: texto}
+fn page(root: &Path, files: &[String]) -> String {
+    let entries: Vec<String> = files
+        .iter()
+        .filter_map(|file| fs::read_to_string(root.join(file)).ok().map(|text| format!("{}:{}", json_string(file), json_string(&text))))
+        .collect();
+    PAGE.replacen("/*JOTAH_FILES*/{}", &format!("{{{}}}", entries.join(",")), 1)
 }
 
 // google chrome si está; si no, el navegador por defecto
-fn open_chrome(url: &str) {
+fn open_chrome(file: &Path) {
     let opened = if cfg!(windows) {
         let dirs = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"];
         let chrome = dirs
@@ -113,27 +71,27 @@ fn open_chrome(url: &str) {
             .map(|dir| PathBuf::from(dir).join(r"Google\Chrome\Application\chrome.exe"))
             .find(|path| path.is_file());
         match chrome {
-            Some(chrome) => spawn(Command::new(chrome).arg(url)),
+            Some(chrome) => spawn(Command::new(chrome).arg(file)),
             None => false,
         }
     } else if cfg!(target_os = "macos") {
-        run(Command::new("open").args(["-a", "Google Chrome", url]))
+        run(Command::new("open").args(["-a", "Google Chrome"]).arg(file))
     } else {
-        ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].iter().any(|chrome| spawn(Command::new(chrome).arg(url)))
+        ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].iter().any(|chrome| spawn(Command::new(chrome).arg(file)))
     };
     if opened {
         return;
     }
     println!("no encontré google chrome; lo abro en el navegador por defecto");
     let fallback = if cfg!(windows) {
-        run(Command::new("cmd").args(["/C", "start", "", url]))
+        run(Command::new("cmd").args(["/C", "start", ""]).arg(file))
     } else if cfg!(target_os = "macos") {
-        run(Command::new("open").arg(url))
+        run(Command::new("open").arg(file))
     } else {
-        spawn(Command::new("xdg-open").arg(url))
+        spawn(Command::new("xdg-open").arg(file))
     };
     if !fallback {
-        println!("ábrelo a mano: {url}");
+        println!("ábrelo a mano: {}", file.display());
     }
 }
 
@@ -149,90 +107,8 @@ fn run(command: &mut Command) -> bool {
     quiet(command).status().is_ok_and(|status| status.success())
 }
 
-fn serve(listener: TcpListener, root: PathBuf, port: u16) {
-    let hosts = [format!("localhost:{port}"), format!("127.0.0.1:{port}")];
-    for stream in listener.incoming().flatten() {
-        let root = root.clone();
-        let hosts = hosts.clone();
-        thread::spawn(move || {
-            stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-            handle(stream, &root, &hosts).ok();
-        });
-    }
-}
-
-struct Response {
-    status: &'static str,
-    kind: &'static str,
-    body: Vec<u8>,
-}
-
-fn text(status: &'static str, body: &str) -> Response {
-    Response { status, kind: "text/plain; charset=utf-8", body: body.as_bytes().to_vec() }
-}
-
-fn handle(stream: TcpStream, root: &Path, hosts: &[String]) -> io::Result<()> {
-    let mut reader = BufReader::new(&stream);
-    let mut request = String::new();
-    reader.read_line(&mut request)?;
-    let mut host = String::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("host") {
-                host = value.trim().to_lowercase();
-            }
-        }
-    }
-    let mut parts = request.split_whitespace();
-    let method = parts.next().unwrap_or_default();
-    let target = parts.next().unwrap_or_default();
-    let response = if method != "GET" && method != "HEAD" {
-        text("405 Method Not Allowed", "solo GET")
-    } else if !hosts.contains(&host) {
-        // otro host (una página que apunta su dominio a 127.0.0.1) no puede leer el book
-        text("403 Forbidden", "solo desde localhost")
-    } else {
-        route(root, target.split(['?', '#']).next().unwrap_or("/"))
-    };
-    let mut stream = stream;
-    write!(
-        stream,
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
-        response.status,
-        response.kind,
-        response.body.len()
-    )?;
-    if method == "GET" {
-        stream.write_all(&response.body)?;
-    }
-    stream.flush()
-}
-
-fn route(root: &Path, path: &str) -> Response {
-    match path {
-        "/" => Response { status: "200 OK", kind: "text/html; charset=utf-8", body: PAGE.as_bytes().to_vec() },
-        "/__jotah" => text("200 OK", SIGNATURE),
-        "/__jotah/files" => {
-            let mut files = Vec::new();
-            list(root, root, &mut files);
-            files.sort();
-            let items: Vec<String> = files.iter().map(|file| json_string(file)).collect();
-            Response { status: "200 OK", kind: "application/json; charset=utf-8", body: format!("[{}]", items.join(",")).into_bytes() }
-        }
-        _ => file(root, path),
-    }
-}
-
 fn hidden(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules" || name == "target"
-}
-
-fn blocked(name: &str) -> bool {
-    hidden(name) || Path::new(name).extension().is_some_and(|ext| BLOCKED_EXTENSIONS.iter().any(|b| ext.eq_ignore_ascii_case(b)))
 }
 
 // todos los .md del book, con / como separador
@@ -256,64 +132,16 @@ fn list(root: &Path, dir: &Path, files: &mut Vec<String>) {
     }
 }
 
-fn file(root: &Path, path: &str) -> Response {
-    let Some(decoded) = percent_decode(path) else { return text("400 Bad Request", "ruta inválida") };
-    let mut full = root.to_path_buf();
-    for segment in decoded.split('/').filter(|s| !s.is_empty()) {
-        let mut components = Path::new(segment).components();
-        let plain = matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
-        if !plain || segment.contains('\\') || segment.contains(':') || blocked(segment) {
-            return text("404 Not Found", "no existe");
-        }
-        full.push(segment);
-    }
-    // por si un enlace dentro del book apunta afuera
-    match fs::canonicalize(&full) {
-        Ok(real) if real.starts_with(root) && real.is_file() => match fs::read(&real) {
-            Ok(body) => Response { status: "200 OK", kind: content_type(&real), body },
-            Err(_) => text("500 Internal Server Error", "no pude leerlo"),
-        },
-        _ => text("404 Not Found", "no existe"),
-    }
-}
-
-fn content_type(path: &Path) -> &'static str {
-    let ext = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "pdf" => "application/pdf",
-        // nada que el navegador ejecute: html, svg y js del book se ven como texto
-        _ => "text/plain; charset=utf-8",
-    }
-}
-
-fn percent_decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok().filter(|s| !s.contains('\0'))
-}
-
 fn json_string(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            // dentro de un <script>: que ningún .md pueda cerrarlo
+            '<' => out.push_str("\\u003c"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -327,38 +155,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_paths() {
-        assert_eq!(percent_decode("/book/d%C3%ADa.md").as_deref(), Some("/book/día.md"));
-        assert_eq!(percent_decode("/a%2"), None);
-        assert_eq!(percent_decode("/a%00"), None);
-    }
-
-    #[test]
-    fn blocks_hidden_and_keys() {
-        assert!(blocked(".git"));
-        assert!(blocked(".env"));
-        assert!(blocked("id.PEM"));
-        assert!(!blocked("oct-23-2026.md"));
-    }
-
-    #[test]
-    fn serves_only_inside_the_book() {
-        let base = env::temp_dir().join(format!("jotah-book-test-{}", std::process::id()));
-        let root = base.join(NAME);
+    fn embeds_only_markdown_outside_hidden_folders() {
+        let root = env::temp_dir().join(format!("jotah-book-test-{}", std::process::id())).join(NAME);
         fs::create_dir_all(root.join("book")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
-        fs::write(root.join("book").join("día.md"), "# hola").unwrap();
-        fs::write(root.join(".git").join("config"), "secreto").unwrap();
-        fs::write(base.join("afuera.md"), "afuera").unwrap();
-        let root = fs::canonicalize(&root).unwrap();
+        fs::write(root.join("book").join("día.md"), "# hola </script><script>x()</script>").unwrap();
+        fs::write(root.join(".git").join("notas.md"), "secreto").unwrap();
+        fs::write(root.join(".env"), "secreto").unwrap();
+        fs::write(root.join("book").join("foto.png"), "png").unwrap();
         assert!(is_book(&root));
-        assert_eq!(file(&root, "/book/d%C3%ADa.md").body, b"# hola");
-        assert!(file(&root, "/.git/config").status.starts_with("404"));
-        assert!(file(&root, "/../afuera.md").status.starts_with("404"));
-        assert!(file(&root, "/book/..%2F..%2Fafuera.md").status.starts_with("404"));
-        assert!(file(&root, "/book/..%5C..%5Cafuera.md").status.starts_with("404"));
-        let listed = route(&root, "/__jotah/files").body;
-        assert_eq!(String::from_utf8(listed).unwrap(), "[\"book/día.md\"]");
-        fs::remove_dir_all(&base).ok();
+        let mut files = Vec::new();
+        list(&root, &root, &mut files);
+        assert_eq!(files, ["book/día.md"]);
+        let html = page(&root, &files);
+        assert!(html.contains(r##"const texts = {"book/día.md":"# hola \u003c/script>\u003cscript>x()\u003c/script>"};"##));
+        assert!(!html.contains("secreto"));
+        fs::remove_dir_all(root.parent().unwrap()).ok();
     }
 }

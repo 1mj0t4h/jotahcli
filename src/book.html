@@ -48,14 +48,15 @@
 </aside>
 <main><div class="path" id="path"></div><article id="page"></article><div class="nav" id="nav"></div></main>
 <script>
-// el visor del book: lista los .md de jotahbook y los muestra como markdown, sin nada de internet
+// el visor del book: jotah book lo escribe como jotahbook/book.html con todos los .md adentro y lo abre en chrome
+// sin servidor y sin nada de internet
 const $ = id => document.getElementById(id);
-let files = [];
-const texts = {};
+const texts = /*JOTAH_FILES*/{};
+const files = Object.keys(texts).sort();
 
 const esc = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const url = path => '/' + path.split('/').map(encodeURIComponent).join('/');
-const load = async path => texts[path] ??= await fetch(url(path)).then(r => r.ok ? r.text() : Promise.reject(r.status));
+const url = path => path.split('/').map(encodeURIComponent).join('/');
+const load = path => path in texts ? texts[path] : Promise.reject(404);
 
 // resuelve un enlace relativo al archivo que se está viendo
 function resolve(base, href) {
@@ -195,7 +196,6 @@ async function drawTree() {
   const q = $('filter').value.trim().toLowerCase();
   let list = files;
   if (q) {
-    if (q.length >= 3) await Promise.all(files.map(f => load(f).catch(() => '')));
     list = files.filter(f => f.toLowerCase().includes(q) || (texts[f] || '').toLowerCase().includes(q));
   }
   $('tree').innerHTML = list.length ? tree(list, !!q) : '<div class="empty">nada</div>';
@@ -241,7 +241,8 @@ async function show() {
 let timer;
 $('filter').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(drawTree, 150); });
 addEventListener('hashchange', show);
-fetch('/__jotah/files').then(r => r.json()).then(list => { files = list; drawTree(); show(); });
+drawTree();
+show();
 </script>
 </body>
 </html>
