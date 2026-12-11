@@ -27,6 +27,7 @@ cargo build --release
 
 - `jotah pass` pide la contraseña de afk dos veces sin mostrarla (y la actual, si ya había una) y guarda solo su hash (pbkdf2-sha256 con sal) en `%LOCALAPPDATA%\jotahcli\pass.json`; la contraseña nunca está en el repositorio, y para olvidarla basta con borrar ese archivo
 - `jotah afk` (solo windows) a los 3 segundos tapa todas las pantallas con una capa casi transparente y un popup que pide la contraseña; sin `jotah pass` antes no arranca. `src/afk.ps1` va dentro del exe y se escribe junto a `pass.json` al correrlo. No es seguridad de verdad: Ctrl+Alt+Supr siempre puede cerrarla
+- `jotah book` busca la carpeta `jotahbook` en esta computadora, la sirve en `http://localhost:4848` y abre google chrome ahí (o el navegador por defecto si no hay chrome), en windows y en macos: a la izquierda las carpetas y los `.md`, con un buscador que también mira dentro de los archivos, y a la derecha el archivo como markdown; abre en el día más reciente de `book`. Si `jotahbook` no está, lo dice en consola y no abre nada. Busca primero en la variable `JOTAHBOOK` (la ruta de la carpeta), después en la carpeta actual o una de sus padres si se llama `jotahbook`, y después `jotahbook` dentro de la carpeta actual, su padre, `~/Projects`, `~/projects`, `~/dev`, `~/code`, `~/repos`, `~/Documents/GitHub`, `~/source/repos`, `~/Desktop` y `~` (vale solo si tiene una carpeta `book` adentro). Corriendo `jotah book` desde una terminal, enter lo cierra; desde el prompt queda abierto mientras jotah siga abierto. Solo escucha en `127.0.0.1`, solo le contesta a `localhost` y no sirve archivos ocultos (`.git`, `.env`) ni llaves
 - `version` muestra la versión de jotah
 - los errores salen en rojo con una `X` y el porqué
 - `clear` limpia la pantalla y `exit` (o `/bye`) sale; ctrl+c no cierra jotah
@@ -34,6 +35,8 @@ cargo build --release
 ## código
 
 - `src/main.rs`: el prompt y los comandos
+- `src/book.rs`: `jotah book`, buscar `jotahbook` y el servidor local
+- `src/book.html`: el visor del book (va dentro del exe y renderiza el markdown sin internet)
 - `src/pass.rs`: `jotah pass` y la lectura de `pass.json`
 - `src/crypto.rs`: sha-256, pbkdf2 y base64 a mano (`cargo test` los prueba con los vectores oficiales)
 - `src/sys.rs`: consola de windows (ctrl+c, colores, leer sin mostrar) y bytes aleatorios

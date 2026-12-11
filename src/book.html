@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>jotah book</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --side: #f6f6f8; --accent: #1f8a4c; --code: #f2f2f5; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #141416; --fg: #e8e8ea; --muted: #9a9aa0; --line: #2a2a2e; --side: #1b1b1e; --accent: #4cc97f; --code: #222226; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 16px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; grid-template-columns: 300px 1fr; }
+  aside { position: sticky; top: 0; height: 100vh; overflow: auto; background: var(--side); border-right: 1px solid var(--line); padding: 16px 12px; font-size: 14px; }
+  aside h1 { font: 600 15px/1 ui-monospace, Menlo, Consolas, monospace; color: var(--accent); margin: 4px 6px 14px; }
+  aside input { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; margin-bottom: 10px; }
+  aside details { margin-left: 8px; }
+  aside summary { cursor: pointer; color: var(--muted); padding: 2px 4px; user-select: none; }
+  aside a { display: block; padding: 2px 8px; margin-left: 8px; border-radius: 6px; color: var(--fg); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  aside a:hover { background: var(--line); }
+  aside a.on { background: var(--accent); color: #fff; }
+  aside .empty { color: var(--muted); padding: 4px 8px; }
+  main { padding: 40px min(6vw, 72px) 80px; max-width: 900px; width: 100%; }
+  main .path { color: var(--muted); font: 13px ui-monospace, Menlo, Consolas, monospace; margin-bottom: 8px; }
+  main .nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); }
+  main .nav a { color: var(--accent); text-decoration: none; }
+  h1, h2, h3, h4 { line-height: 1.25; margin: 1.6em 0 .6em; }
+  article > h1:first-child, article > h2:first-child { margin-top: 0; }
+  h2 { font-size: 1.25em; padding-bottom: .25em; border-bottom: 1px solid var(--line); }
+  a { color: var(--accent); }
+  code { font: .9em ui-monospace, Menlo, Consolas, monospace; background: var(--code); padding: .1em .35em; border-radius: 5px; }
+  pre { background: var(--code); padding: 14px 16px; border-radius: 10px; overflow: auto; }
+  pre code { background: none; padding: 0; }
+  blockquote { margin: 1em 0; padding: 0 1em; border-left: 3px solid var(--line); color: var(--muted); }
+  table { border-collapse: collapse; display: block; overflow: auto; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  img { max-width: 100%; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+  li > ul, li > ol { margin: .2em 0; }
+  @media (max-width: 760px) { body { grid-template-columns: 1fr; } aside { position: static; height: auto; max-height: 40vh; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>jotah book</h1>
+  <input id="filter" type="search" placeholder="buscar" autocomplete="off">
+  <nav id="tree"></nav>
+</aside>
+<main><div class="path" id="path"></div><article id="page"></article><div class="nav" id="nav"></div></main>
+<script>
+// el visor del book: lista los .md de jotahbook y los muestra como markdown, sin nada de internet
+const $ = id => document.getElementById(id);
+let files = [];
+const texts = {};
+
+const esc = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const url = path => '/' + path.split('/').map(encodeURIComponent).join('/');
+const load = async path => texts[path] ??= await fetch(url(path)).then(r => r.ok ? r.text() : Promise.reject(r.status));
+
+// resuelve un enlace relativo al archivo que se está viendo
+function resolve(base, href) {
+  const parts = href.startsWith('/') ? [] : base.split('/').slice(0, -1);
+  for (const part of href.replace(/^\//, '').split('/')) {
+    if (part === '..') parts.pop(); else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
+
+function inline(text, base) {
+  const codes = [];
+  let s = text.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  s = esc(s);
+  const href = raw => {
+    const h = raw.replace(/&amp;/g, '&');
+    if (/^(https?:|mailto:)/i.test(h)) return { href: esc(h), external: true };
+    if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return { href: '#' };
+    if (h.startsWith('#')) return { href: esc(h) };
+    const [path, hash] = h.split('#');
+    const target = resolve(base, decodeURIComponent(path));
+    return { href: /\.md$/i.test(target) ? '#/' + esc(encodeURI(target)) + (hash ? '#' + esc(hash) : '') : esc(url(target)) };
+  };
+  const link = (l, label) => `<a href="${l.href}"${l.external ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>`;
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, h) => {
+    const l = href(h);
+    return `<img src="${l.href}" alt="${alt}" loading="lazy" data-href="${l.href}">`;
+  });
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, h) => link(href(h), label));
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, h) => pre + link(href(h), h));
+  s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/__(.+?)__/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g, '$1<em>$2</em>').replace(/(^|[^_\w])_(?!\s)(.+?)_(?!\w)/g, '$1<em>$2</em>');
+  s = s.replace(/~~(.+?)~~/g, '<del>$1</del>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[i])}</code>`);
+}
+
+const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const indent = line => line.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+
+function blocks(lines, base) {
+  let html = '', i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    let m;
+    if ((m = line.match(/^\s*(```|~~~)/))) {
+      const code = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(m[1]); i++) code.push(lines[i]);
+      i++;
+      html += `<pre><code>${esc(code.join('\n'))}</code></pre>`;
+    } else if ((m = line.match(/^(#{1,6})\s+(.*?)\s*#*$/))) {
+      const id = m[2].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+      html += `<h${m[1].length} id="${esc(id)}">${inline(m[2], base)}</h${m[1].length}>`;
+      i++;
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      html += '<hr>'; i++;
+    } else if (/^\s*>/.test(line)) {
+      const quote = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*>\s?/, ''));
+      html += `<blockquote>${blocks(quote, base)}</blockquote>`;
+    } else if (line.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || '')) {
+      const head = cells(line);
+      html += '<table><thead><tr>' + head.map(c => `<th>${inline(c, base)}</th>`).join('') + '</tr></thead><tbody>';
+      for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) {
+        html += '<tr>' + cells(lines[i]).map(c => `<td>${inline(c, base)}</td>`).join('') + '</tr>';
+      }
+      html += '</tbody></table>';
+    } else if ((m = line.match(LIST))) {
+      const level = indent(line);
+      const ordered = /\d/.test(m[2]);
+      html += ordered ? `<ol start="${parseInt(m[2])}">` : '<ul>';
+      while (i < lines.length && (m = lines[i].match(LIST)) && indent(lines[i]) <= level + 1 && /\d/.test(m[2]) === ordered) {
+        const item = [m[3]];
+        for (i++; i < lines.length; i++) {
+          if (!lines[i].trim()) {
+            const next = lines.slice(i).find(l => l.trim());
+            if (next !== undefined && indent(next) > level) { item.push(''); continue; }
+            break;
+          }
+          if (indent(lines[i]) <= level) break;
+          item.push(lines[i]);
+        }
+        const rest = item.slice(1);
+        const cut = Math.min(...rest.filter(l => l.trim()).map(indent));
+        const inner = [item[0], ...rest.map(l => l.slice(Number.isFinite(cut) ? cut : 0))];
+        let body = blocks(inner, base);
+        // un item de una sola línea va sin <p>
+        body = body.replace(/^<p>([\s\S]*?)<\/p>/, '$1');
+        html += `<li>${body}</li>`;
+        while (i < lines.length && !lines[i].trim()) i++;
+      }
+      html += ordered ? '</ol>' : '</ul>';
+    } else {
+      const para = [];
+      for (; i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|```|~~~|>)/.test(lines[i]) && !LIST.test(lines[i]); i++) para.push(lines[i].trim());
+      html += `<p>${inline(para.join('\n'), base).replace(/\n/g, ' ')}</p>`;
+    }
+  }
+  return html;
+}
+
+function render(text, base) {
+  const front = text.replace(/^﻿/, '').match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const meta = {};
+  if (front) for (const l of front[1].split(/\r?\n/)) { const [k, ...v] = l.split(':'); if (v.length) meta[k.trim()] = v.join(':').trim(); }
+  const body = (front ? text.replace(/^﻿/, '').slice(front[0].length) : text).split(/\r?\n/);
+  return { meta, html: blocks(body, base) };
+}
+
+// la página por defecto: el día más reciente de book, o el index/readme de la raíz
+function home() {
+  const days = files.filter(f => f.startsWith('book/'));
+  return days.at(-1) || files.find(f => /^(index|readme)\.md$/i.test(f)) || files[0];
+}
+
+function tree(list, open) {
+  const root = {};
+  for (const f of list) {
+    let node = root;
+    const parts = f.split('/');
+    parts.slice(0, -1).forEach(p => node = node[p + '/'] ??= {});
+    node[parts.at(-1)] = f;
+  }
+  const build = (node, prefix) => Object.keys(node)
+    .sort((a, b) => (b === 'book/') - (a === 'book/') || (b.endsWith('/') - a.endsWith('/')) || a.localeCompare(b, undefined, { numeric: true }))
+    .map(key => {
+      if (!key.endsWith('/')) return `<a href="#/${esc(encodeURI(node[key]))}" data-file="${esc(node[key])}" title="${esc(node[key])}">${esc(key.replace(/\.md$/i, ''))}</a>`;
+      const path = prefix + key;
+      const expanded = open || (location.hash.slice(2) && decodeURI(location.hash.slice(2)).startsWith(path)) || home()?.startsWith(path);
+      return `<details${expanded ? ' open' : ''}><summary>${esc(key.slice(0, -1))}</summary>${build(node[key], path)}</details>`;
+    }).join('');
+  return build(root, '');
+}
+
+async function drawTree() {
+  const q = $('filter').value.trim().toLowerCase();
+  let list = files;
+  if (q) {
+    if (q.length >= 3) await Promise.all(files.map(f => load(f).catch(() => '')));
+    list = files.filter(f => f.toLowerCase().includes(q) || (texts[f] || '').toLowerCase().includes(q));
+  }
+  $('tree').innerHTML = list.length ? tree(list, !!q) : '<div class="empty">nada</div>';
+  mark();
+}
+
+function mark() {
+  const current = decodeURI(location.hash.slice(2)).split('#')[0];
+  for (const a of document.querySelectorAll('aside a')) {
+    a.classList.toggle('on', a.dataset.file === current);
+    if (a.dataset.file === current) a.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+async function show() {
+  const [path, anchor] = decodeURI(location.hash.slice(2)).split('#');
+  if (!path) { const h = home(); if (h) location.replace('#/' + encodeURI(h)); return; }
+  $('path').textContent = path;
+  try {
+    const { meta, html } = render(await load(path), path);
+    $('page').innerHTML = html;
+    document.title = (meta.label || path.split('/').at(-1).replace(/\.md$/i, '')) + ' · jotah book';
+  } catch {
+    $('page').innerHTML = '<p>no pude abrir este archivo</p>';
+  }
+  // los ![]() que en realidad son páginas quedan como enlace
+  for (const img of $('page').querySelectorAll('img')) {
+    img.onerror = () => {
+      const a = document.createElement('a');
+      a.href = img.dataset.href; a.textContent = img.alt || img.dataset.href;
+      if (/^https?:/.test(img.dataset.href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+      img.replaceWith(a);
+    };
+  }
+  const siblings = files.filter(f => f.split('/').slice(0, -1).join('/') === path.split('/').slice(0, -1).join('/') || (path.startsWith('book/') && f.startsWith('book/')));
+  const at = siblings.indexOf(path);
+  const go = (f, label) => f ? `<a href="#/${esc(encodeURI(f))}">${label}</a>` : '<span></span>';
+  $('nav').innerHTML = at < 0 ? '' : go(siblings[at - 1], '← ' + esc((siblings[at - 1] || '').split('/').at(-1).replace(/\.md$/i, ''))) + go(siblings[at + 1], esc((siblings[at + 1] || '').split('/').at(-1).replace(/\.md$/i, '')) + ' →');
+  mark();
+  if (anchor) document.getElementById(anchor)?.scrollIntoView(); else window.scrollTo(0, 0);
+}
+
+let timer;
+$('filter').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(drawTree, 150); });
+addEventListener('hashchange', show);
+fetch('/__jotah/files').then(r => r.json()).then(list => { files = list; drawTree(); show(); });
+</script>
+</body>
+</html>
